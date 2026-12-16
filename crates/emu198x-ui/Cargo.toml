@@ -4,15 +4,15 @@ description = "Shared native UI harness (winit + wgpu video + audio + input) for
 # Versioned on its own since 2026-11-02, when the platform crates were
 # first published for the family repositories
 # (decisions/workspace-shape.md, § Amendment 2026-11-02).
-version = "0.47.0"
+version = "0.47.1"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
 [dependencies]
 emu198x-shell = { workspace = true }
-emu198x-native-video = { path = "../emu198x-native-video", version = "0.48.0" }
-emu198x-pointer = { path = "../emu198x-pointer", version = "0.46.0" }
+emu198x-native-video = { path = "../emu198x-native-video", version = "0.48.1" }
+emu198x-pointer = { path = "../emu198x-pointer", version = "0.46.3" }
 # `serde` for the window protocol, which carries winit's key types to the
 # GTK window process (src/window_protocol.rs).
 winit = { workspace = true, features = ["serde"] }
@@ -37,7 +37,7 @@ muda = { workspace = true }
 # in its own crate so this one keeps the workspace's `forbid`
 # (decisions/windows-menu-unsafe-exception.md).
 [target.'cfg(target_os = "windows")'.dependencies]
-emu198x-win-menu = { path = "../emu198x-win-menu", version = "0.46.0" }
+emu198x-win-menu = { path = "../emu198x-win-menu", version = "0.46.4" }
 
 # The Dock icon (src/icon.rs): winit ignores window icons on macOS.
 [target.'cfg(target_os = "macos")'.dependencies]

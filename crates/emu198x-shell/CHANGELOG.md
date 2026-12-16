@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.44.10](https://github.com/emu198x/platform/releases/tag/emu198x-shell-v0.44.10) - 2026-12-16
+
+### Changed
+
+- The crate now lives in https://github.com/emu198x/platform, and its crates.io
+  links say so. No code changes.
+
 ## [0.44.9](https://github.com/emu198x/emu198x/compare/emu198x-shell-v0.44.8...emu198x-shell-v0.44.9) - 2026-12-16
 
 ### Added

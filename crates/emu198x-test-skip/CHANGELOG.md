@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1](https://github.com/emu198x/platform/releases/tag/emu198x-test-skip-v0.1.1) - 2026-12-16
+
+### Changed
+
+- The crate now lives in https://github.com/emu198x/platform, and its crates.io
+  links say so. No code changes.
+
 ## 0.1.0
 
 ### Added

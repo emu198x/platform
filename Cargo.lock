@@ -522,14 +522,14 @@ checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
 
 [[package]]
 name = "emu198x-app-icon"
-version = "0.46.2"
+version = "0.46.3"
 dependencies = [
  "embed-resource",
 ]
 
 [[package]]
 name = "emu198x-native-video"
-version = "0.48.0"
+version = "0.48.1"
 dependencies = [
  "bytemuck",
  "emu198x-shell",
@@ -547,11 +547,11 @@ dependencies = [
 
 [[package]]
 name = "emu198x-pointer"
-version = "0.46.2"
+version = "0.46.3"
 
 [[package]]
 name = "emu198x-shell"
-version = "0.44.9"
+version = "0.44.10"
 dependencies = [
  "cpal",
  "debug198x",
@@ -568,11 +568,11 @@ dependencies = [
 
 [[package]]
 name = "emu198x-test-skip"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "emu198x-ui"
-version = "0.47.0"
+version = "0.47.1"
 dependencies = [
  "emu198x-native-video",
  "emu198x-pointer",
@@ -592,7 +592,7 @@ dependencies = [
 
 [[package]]
 name = "emu198x-win-menu"
-version = "0.46.3"
+version = "0.46.4"
 dependencies = [
  "muda",
  "winit",

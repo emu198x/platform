@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.47.1](https://github.com/emu198x/platform/releases/tag/emu198x-ui-v0.47.1) - 2026-12-16
+
+### Changed
+
+- The crate now lives in https://github.com/emu198x/platform, and its crates.io
+  links say so. No code changes.
+
 ## [0.47.0](https://github.com/emu198x/emu198x/compare/emu198x-ui-v0.46.3...emu198x-ui-v0.47.0) - 2026-12-16
 
 ### Dependencies
