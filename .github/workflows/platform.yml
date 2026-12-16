@@ -1,0 +1,119 @@
+name: Platform
+
+# The checks these crates had in emu198x/emu198x beyond the shared CI: the
+# shell's public interface, and the code that runs in a browser. The shared
+# CI tests the workspace on Windows and macOS after a merge, and on Windows
+# again before a release.
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+concurrency:
+  group: platform-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # Every machine family builds on emu198x-shell from crates.io. A breaking
+  # change has to say so in its commit (`feat!:`, `fix!:`), so that nobody
+  # breaks the families without meaning to. release-plz then raises the
+  # version, so a pull request leaves it alone.
+  shell-semver:
+    name: Shell semver
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The base commit has to be present to build the baseline from.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install Linux build dependencies
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libasound2-dev libudev-dev
+
+      - name: Read pinned toolchain
+        id: toolchain
+        run: echo "channel=$(awk -F'"' '/^channel/{print $2}' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: shell-semver
+
+      - name: Install cargo-semver-checks
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-semver-checks
+
+      - name: Compare the shell with the base branch
+        # An unchanged version is checked as a patch release. Left to itself,
+        # cargo-semver-checks reads it as a minor one, which below 1.0 may
+        # break anything, so the check could never fail. A release pull
+        # request, which does raise the version, is checked as what it says.
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          manifest=crates/emu198x-shell/Cargo.toml
+          version() { awk -F'"' '!v && /^version = /{v=$2} END{print v}'; }
+          head=$(version < "$manifest")
+          base=$(git show "${BASE_SHA}:${manifest}" | version)
+          release_type=()
+          if [ "$head" = "$base" ]; then
+            if git log --format=%s "${BASE_SHA}..HEAD" | grep -qE '^[a-z]+(\([^)]*\))?!:'; then
+              echo "A commit here is marked breaking, so the shell may break."
+              exit 0
+            fi
+            release_type=(--release-type patch)
+          fi
+          echo "emu198x-shell ${base} -> ${head}"
+          cargo semver-checks check-release -p emu198x-shell --baseline-rev "$BASE_SHA" "${release_type[@]}"
+
+  browser:
+    name: Browser
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Read pinned toolchain
+        id: toolchain
+        run: echo "channel=$(awk -F'"' '/^channel/{print $2}' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: browser
+
+      - name: Check the crates the web players use build for wasm
+        run: cargo check --target wasm32-unknown-unknown -p emu198x-shell -p emu198x-pointer -p emu198x-native-video
+
+      - name: Install wasm-pack
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
+
+      # Read back off a real canvas (emu198x/emu198x#1436). The runner has no
+      # GPU, so Chrome offers no WebGPU adapter and this exercises the WebGL2
+      # fallback; the crate's webdriver.json passes
+      # --enable-unsafe-swiftshader, without which Chrome refuses WebGL there.
+      # Run it locally to cover WebGPU.
+      - name: The GPU presenter must draw on a browser canvas
+        run: wasm-pack test --headless --chrome --release crates/emu198x-native-video
