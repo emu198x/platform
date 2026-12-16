@@ -1,0 +1,2 @@
+# Carried from emu198x/emu198x's .gitattributes with these paths.
+/crates/emu198x-shell/tests/snapshots/isa-disasm-*.txt text eol=lf
