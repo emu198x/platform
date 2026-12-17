@@ -1,7 +1,8 @@
 name: Platform
 
 # The checks these crates had in emu198x/emu198x beyond the shared CI: the
-# shell's public interface, and the code that runs in a browser. The shared
+# shell's public interface, the code that runs in a browser, and the Linux
+# window, whose GTK code no other job builds. The shared
 # CI tests the workspace on Windows and macOS after a merge, and on Windows
 # again before a release.
 on:
@@ -117,3 +118,43 @@ jobs:
       # Run it locally to cover WebGPU.
       - name: The GPU presenter must draw on a browser canvas
         run: wasm-pack test --headless --chrome --release crates/emu198x-native-video
+
+  # The GTK code sits behind the crate's `gtk` feature, so the shared CI
+  # doesn't build it.
+  gtk:
+    name: GTK window
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Linux build dependencies
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libasound2-dev libudev-dev libgtk-4-dev
+
+      - name: Read pinned toolchain
+        id: toolchain
+        run: echo "channel=$(awk -F'"' '/^channel/{print $2}' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: gtk-window
+
+      - name: Lint the window
+        run: cargo clippy -p emu198x-gtk-window --features gtk --all-targets -- -D warnings
+
+      - name: Test the window
+        run: cargo test -p emu198x-gtk-window --features gtk
+
+      # The emulators' releases install it this way, from crates.io.
+      - name: Install the window as a release does
+        run: |
+          cargo install --locked --path crates/emu198x-gtk-window --features gtk --root "$RUNNER_TEMP/window"
+          test -x "$RUNNER_TEMP/window/bin/emu198x-gtk-window"

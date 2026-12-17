@@ -17,6 +17,8 @@ Binding on every change here. Emu198x's
 4. **No crate reads another's files.** Each keeps its own version, changelog
    and test data, because each is to have its own repository later
    ([the plan](https://github.com/emu198x/emu198x/blob/main/docs/plans/2026-12-16-platform-crates.md)).
-5. **Linux builds don't link GTK.** The GTK window is a separate program in
-   emu198x/emu198x, for the reasons in the
+5. **Only `emu198x-gtk-window` links GTK, and no crate depends on it.** It is
+   a separate program that a Linux emulator starts, so headless modes run where
+   GTK isn't installed. Changing a message in `emu198x-ui`'s
+   `window_protocol.rs` means raising `PROTOCOL_VERSION`. The reasons are in the
    [GTK window decision](https://github.com/emu198x/emu198x/blob/main/decisions/gtk-window-process.md).

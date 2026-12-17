@@ -31,8 +31,10 @@ itself.
   this repository adds no `decisions/` files. A rule that binds several
   families is a decision in `emu198x/emu198x`'s `decisions/`.
 - `cargo test --workspace` on Linux needs `pkg-config libasound2-dev
-  libudev-dev`. Run the browser test with `wasm-pack test --headless --chrome
-  --release crates/emu198x-native-video`.
+  libudev-dev`. The GTK window needs `libgtk-4-dev` as well and is behind its
+  `gtk` feature: `cargo test -p emu198x-gtk-window --features gtk`.
+  Run the browser test with `wasm-pack test --headless --chrome --release
+  crates/emu198x-native-video`.
 - Land work through pull requests, rebase-merged. Every commit subject and PR
   title is a conventional commit; `feat`, `fix`, `perf` and `revert` earn a release.
 - A change to the public API is a change for every machine that uses it. Say
