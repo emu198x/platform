@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.48.2](https://github.com/emu198x/platform/compare/emu198x-native-video-v0.48.1...emu198x-native-video-v0.48.2) - 2026-12-17
+
+### Added
+
+- *(video)* let tools check the shader the presenter draws with
+
 ## [0.48.1](https://github.com/emu198x/platform/releases/tag/emu198x-native-video-v0.48.1) - 2026-12-16
 
 ### Changed
