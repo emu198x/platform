@@ -23,7 +23,12 @@ pub const DEFAULT_PHOSPHOR_TAU_MS: f32 = 6.0;
 mod signal;
 pub use signal::SignalDecoder;
 
-const SHADER: &str = include_str!("shader.wgsl");
+/// The WGSL source the presenter draws every [`VideoFilter`] with.
+///
+/// For tools that check the shader off screen. They compile this, so what
+/// they check is what ships. Its entry points and bindings are not a stable
+/// interface.
+pub const PRESENTATION_SHADER: &str = include_str!("shader.wgsl");
 
 /// How native frames should be scaled onto the host window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -535,7 +540,7 @@ impl WgpuVideoPresenter {
         let format = config.format;
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("emu198x-native-video shader"),
-            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+            source: wgpu::ShaderSource::Wgsl(PRESENTATION_SHADER.into()),
         });
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("emu198x-native-video bind group layout"),
