@@ -529,7 +529,7 @@ dependencies = [
 
 [[package]]
 name = "emu198x-native-video"
-version = "0.48.1"
+version = "0.48.2"
 dependencies = [
  "bytemuck",
  "emu198x-shell",
@@ -572,7 +572,7 @@ version = "0.1.1"
 
 [[package]]
 name = "emu198x-ui"
-version = "0.47.1"
+version = "0.47.2"
 dependencies = [
  "emu198x-native-video",
  "emu198x-pointer",
