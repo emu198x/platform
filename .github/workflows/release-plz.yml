@@ -25,4 +25,7 @@ jobs:
       DISCORD_RELEASE_WEBHOOK: ${{ secrets.DISCORD_RELEASE_WEBHOOK }}
       DISCORD_RELEASE_WEBHOOK_ALL: ${{ secrets.DISCORD_RELEASE_WEBHOOK_ALL }}
     with:
+      # cargo publish builds each crate before uploading it, and the shell
+      # links ALSA and udev.
+      linux-packages: pkg-config libasound2-dev libudev-dev
       announce: true
