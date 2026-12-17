@@ -4,8 +4,9 @@ use std::io::Cursor;
 
 use thiserror::Error;
 
+use crate::display::PictureArea;
 use crate::error::MachineError;
-use crate::host::{AudioPacket, AudioSink, FramePacket, FrameSink, PixelFormat};
+use crate::host::{AudioPacket, AudioSink, FieldParity, FramePacket, FrameSink, PixelFormat};
 use crate::time::MachineTime;
 
 /// Capture-time encoding or extraction failure.
@@ -73,6 +74,20 @@ pub struct CapturedSignal {
     pub levels: Vec<[f32; 4]>,
 }
 
+/// The samples of `area` from rows `width` pixels long, `per_pixel` samples to
+/// a pixel. The area must lie within them.
+fn crop_rows<T: Copy>(samples: &[T], width: u32, per_pixel: usize, area: PictureArea) -> Vec<T> {
+    let from = area.x as usize * per_pixel;
+    let length = area.width as usize * per_pixel;
+    samples
+        .chunks_exact(width as usize * per_pixel)
+        .skip(area.y as usize)
+        .take(area.height as usize)
+        .flat_map(|row| &row[from..from + length])
+        .copied()
+        .collect()
+}
+
 /// Owned copy of one emitted frame.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CapturedFrame {
@@ -111,6 +126,63 @@ impl CapturedFrame {
             palette: packet.palette.map(ToOwned::to_owned),
             pixels: packet.pixels.to_vec(),
         }
+    }
+
+    /// The part of the frame `area` covers, with its electrical source.
+    ///
+    /// An area that doesn't fit the frame, or a frame whose data doesn't match
+    /// its own size, gives back the frame as it is.
+    #[must_use]
+    pub fn cropped(&self, area: PictureArea) -> std::borrow::Cow<'_, Self> {
+        use std::borrow::Cow;
+
+        let area = area.within(self.width, self.height);
+        if area == PictureArea::whole(self.width, self.height) {
+            return Cow::Borrowed(self);
+        }
+        let total = self.width as usize * self.height as usize;
+        if total == 0 || !self.pixels.len().is_multiple_of(total) {
+            return Cow::Borrowed(self);
+        }
+        let signal = match &self.signal {
+            Some(signal) if !signal.codes.is_empty() && signal.codes.len() != total => {
+                return Cow::Borrowed(self);
+            }
+            signal => signal.as_ref().map(|signal| {
+                let mut timing = signal.timing;
+                timing.first_pixel += area.x;
+                timing.first_line += area.y;
+                let mut field = signal.field;
+                if let Some(field) = &mut field
+                    && area.y % 2 == 1
+                {
+                    field.parity = match field.parity {
+                        FieldParity::Even => FieldParity::Odd,
+                        FieldParity::Odd => FieldParity::Even,
+                    };
+                }
+                CapturedSignal {
+                    field,
+                    encoding: signal.encoding,
+                    timing,
+                    codes: if signal.codes.is_empty() {
+                        Vec::new()
+                    } else {
+                        crop_rows(&signal.codes, self.width, 1, area)
+                    },
+                    levels: signal.levels.clone(),
+                }
+            }),
+        };
+        Cow::Owned(Self {
+            timestamp: self.timestamp,
+            signal,
+            format: self.format,
+            width: area.width,
+            height: area.height,
+            palette: self.palette.clone(),
+            pixels: crop_rows(&self.pixels, self.width, self.pixels.len() / total, area),
+        })
     }
 
     /// Converts the frame into raw RGBA8888 pixels.
@@ -734,6 +806,82 @@ mod tests {
             }),
         });
         assert_eq!(frame.signal.expect("signal").field, Some(field));
+    }
+
+    const MIDDLE: PictureArea = PictureArea {
+        x: 1,
+        y: 1,
+        width: 2,
+        height: 2,
+    };
+
+    #[test]
+    fn a_crop_keeps_only_the_area_in_every_pixel_format() {
+        let indices: Vec<u8> = (0..12).collect();
+        let cropped = frame(PixelFormat::Indexed8, 4, 3, Some(&[0]), &indices)
+            .cropped(MIDDLE)
+            .into_owned();
+        assert_eq!((cropped.width, cropped.height), (2, 2));
+        assert_eq!(cropped.pixels, [5, 6, 9, 10]);
+
+        let rgba: Vec<u8> = (0..12).flat_map(|pixel| [pixel; 4]).collect();
+        let cropped = frame(PixelFormat::Rgba8888, 4, 3, None, &rgba)
+            .cropped(MIDDLE)
+            .into_owned();
+        assert_eq!(
+            cropped.pixels,
+            [[5; 4], [6; 4], [9; 4], [10; 4]].concat(),
+            "four bytes stay together"
+        );
+    }
+
+    #[test]
+    fn a_crop_takes_the_electrical_source_with_it() {
+        let mut whole = frame(PixelFormat::Indexed8, 4, 3, Some(&[0]), &[0; 12]);
+        whole.signal = Some(CapturedSignal {
+            field: Some(crate::VideoField {
+                sequence: 7,
+                parity: FieldParity::Even,
+            }),
+            encoding: crate::SignalEncoding::Rgb,
+            timing: crate::SignalTiming {
+                pixel_hz: 1.0,
+                carrier_hz: 0.0,
+                line_pixels: 10,
+                first_pixel: 3,
+                first_line: 20,
+                phase_cycles: 0.0,
+            },
+            codes: (0..12).collect(),
+            levels: Vec::new(),
+        });
+        let signal = whole.cropped(MIDDLE).into_owned().signal.expect("signal");
+        assert_eq!(signal.codes, [5, 6, 9, 10]);
+        assert_eq!(
+            (signal.timing.first_pixel, signal.timing.first_line),
+            (4, 21)
+        );
+        assert_eq!(
+            signal.field.expect("field").parity,
+            FieldParity::Odd,
+            "the field's rows are the odd ones once row 0 has gone"
+        );
+    }
+
+    #[test]
+    fn an_area_that_does_not_fit_leaves_the_frame_whole() {
+        let whole = frame(PixelFormat::Indexed8, 4, 3, Some(&[0]), &[0; 12]);
+        for area in [
+            PictureArea { x: 3, ..MIDDLE },
+            PictureArea { y: 2, ..MIDDLE },
+            PictureArea { width: 0, ..MIDDLE },
+            PictureArea {
+                x: u32::MAX,
+                ..MIDDLE
+            },
+        ] {
+            assert_eq!(*whole.cropped(area), whole, "{area:?}");
+        }
     }
 
     #[test]

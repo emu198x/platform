@@ -228,6 +228,12 @@ impl VideoRecorder {
         self.started_at
     }
 
+    /// Width and height of the frames this recording takes.
+    #[cfg(test)]
+    pub(crate) fn frame_size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
     /// Writes one captured frame to the ffmpeg stdin pipe.
     ///
     /// # Errors

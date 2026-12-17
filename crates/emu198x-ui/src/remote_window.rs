@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use emu198x_shell::{CapturedFrame, MachineCore, MachineTime, PixelFormat};
 
+use crate::PictureArea;
 use crate::host_core::{FileFilter, HostCore, MenuSync, Notice, Shell, Wake};
 use crate::menu::AppCommand;
 use crate::window_protocol::{
@@ -240,7 +241,7 @@ fn send_frame<S: UiSystem>(core: &mut HostCore<S>, shell: &mut RemoteShell) {
         phosphor_tau_ms: core.presentation.phosphor_tau_ms,
     };
     let frame = if let Some(message) = &core.halt_message {
-        let (width, height) = core.system.framebuffer_size(&core.runner.runtime);
+        let PictureArea { width, height, .. } = core.picture();
         settings.filter = VideoFilter::Raw;
         CapturedFrame {
             signal: None,
@@ -252,7 +253,7 @@ fn send_frame<S: UiSystem>(core: &mut HostCore<S>, shell: &mut RemoteShell) {
             pixels: overlay::build_halt_overlay(width, height, message),
         }
     } else if let Some(frame) = core.runner.frame() {
-        frame.clone()
+        frame.cropped(core.picture()).into_owned()
     } else {
         return;
     };

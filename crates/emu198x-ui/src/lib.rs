@@ -57,7 +57,7 @@ use winit::window::{Fullscreen, Window, WindowAttributes, WindowId};
 // Re-exported so a `UiSystem` impl can describe itself without depending on
 // winit / native-video / shell input types directly.
 pub use emu198x_native_video::VideoFilter;
-pub use emu198x_shell::display::Display;
+pub use emu198x_shell::display::{Display, PictureArea};
 pub use emu198x_shell::{
     AxisInputMap, AxisTarget, ButtonInputMap, ButtonTarget, HostAxis, HostControl,
 };
@@ -175,8 +175,16 @@ pub trait UiSystem {
         1
     }
 
-    /// Framebuffer dimensions (pixels) the presenter renders at.
+    /// The machine's framebuffer dimensions, in pixels.
     fn framebuffer_size(&self, runtime: &Self::Runtime) -> (u32, u32);
+
+    /// The part of the framebuffer the window shows, or `None` for all of it.
+    ///
+    /// The default is the runtime's own
+    /// [`picture_area`](MachineCore::picture_area), which recordings use too.
+    fn picture_area(&self, runtime: &Self::Runtime) -> Option<PictureArea> {
+        runtime.picture_area()
+    }
 
     /// Machine ticks in one displayed frame.
     fn frame_ticks(&self, runtime: &Self::Runtime) -> u64;
@@ -658,8 +666,8 @@ impl<S: UiSystem> App<S> {
             window.set_visible(true);
         }
         icon::show_in_dock();
-        let (fb_width, fb_height) = self.core.system.framebuffer_size(&self.core.runner.runtime);
-        let video = WgpuVideoPresenter::new(window.clone(), fb_width, fb_height)?;
+        let picture = self.core.picture();
+        let video = WgpuVideoPresenter::new(window.clone(), picture.width, picture.height)?;
         self.window = Some(window);
         self.video = Some(video);
         self.core.restart_pacing();
@@ -683,7 +691,7 @@ impl<S: UiSystem> App<S> {
         // A halted machine draws the diagnostic overlay over the frozen frame
         // instead of presenting it — so the cause is on-screen, not a mystery.
         if let Some(message) = &core.halt_message {
-            let (width, height) = core.system.framebuffer_size(&core.runner.runtime);
+            let PictureArea { width, height, .. } = core.picture();
             let pixels = overlay::build_halt_overlay(width, height, message);
             let frame = CapturedFrame {
                 signal: None,
@@ -709,7 +717,8 @@ impl<S: UiSystem> App<S> {
             return Ok(());
         };
         let started = Instant::now();
-        let presented = video.present_with_status(frame, &core.presentation)?;
+        let presented =
+            video.present_with_status(&frame.cropped(core.picture()), &core.presentation)?;
         if let Some(stats) = self.frame_stats.as_mut() {
             if !presented {
                 stats.suspend();

@@ -9,6 +9,7 @@ use crate::capture::{
 };
 use crate::control::ControlCommand;
 use crate::debug_info::DebugSymbols;
+use crate::display::PictureArea;
 use crate::driver::SessionDriver;
 use crate::error::MachineError;
 use crate::headless::prepare_machine;
@@ -227,6 +228,8 @@ pub struct HeadlessSession<M, Q = NoAdditionalQueries> {
     last_run_result: Option<RunResult>,
     query_provider: Q,
     recorder: Option<VideoRecorder>,
+    /// The part of each frame the recording in flight keeps.
+    recorded_area: PictureArea,
     audio_offset_at_recording_start: usize,
     audio_recording: Option<AudioRecording>,
     debug_symbols: Option<DebugSymbols>,
@@ -275,6 +278,7 @@ impl<M, Q> HeadlessSession<M, Q> {
             last_run_result: None,
             query_provider,
             recorder: None,
+            recorded_area: PictureArea::whole(0, 0),
             audio_offset_at_recording_start: 0,
             debug_symbols: None,
         }
@@ -821,6 +825,7 @@ impl<M: MachineCore, Q: SessionQueryProvider<M>> HeadlessSession<M, Q> {
         let mut tee = RecordingTee {
             latest: &mut self.frame_capture,
             recorder: self.recorder.as_mut(),
+            area: self.recorded_area,
             failure: None,
         };
         let mut host = HostIo {
@@ -1183,7 +1188,9 @@ impl<M: MachineCore, Q: SessionQueryProvider<M>> HeadlessSession<M, Q> {
     /// Begins a video recording, writing the final MP4 to `output_path`.
     ///
     /// Width and height are taken from the latest emitted frame, so callers
-    /// must run at least one frame before invoking this. Frame rate is
+    /// must run at least one frame before invoking this. A machine that
+    /// states a [`picture_area`](MachineCore::picture_area) has only that part
+    /// recorded. Frame rate is
     /// derived from the machine profile's clock and the session's native
     /// frame timing. The file says what shape the machine's pixels are, from
     /// its [`Display`](crate::display::Display), or square if it states none.
@@ -1205,10 +1212,15 @@ impl<M: MachineCore, Q: SessionQueryProvider<M>> HeadlessSession<M, Q> {
         let pixel_aspect = self.machine.display().map_or(1.0, |display| {
             display.pixel_aspect_ratio(frame.width, frame.height)
         });
+        let whole = PictureArea::whole(frame.width, frame.height);
+        let area = self
+            .machine
+            .picture_area()
+            .map_or(whole, |area| area.within(frame.width, frame.height));
         let recorder = VideoRecorder::start_with_pixel_aspect(
             output_path,
-            frame.width,
-            frame.height,
+            area.width,
+            area.height,
             fps,
             pixel_aspect,
             self.machine.time(),
@@ -1216,6 +1228,7 @@ impl<M: MachineCore, Q: SessionQueryProvider<M>> HeadlessSession<M, Q> {
         self.audio_offset_at_recording_start =
             self.audio_capture.audio().map_or(0, |a| a.samples.len());
         self.recorder = Some(recorder);
+        self.recorded_area = area;
         Ok(())
     }
 
@@ -1322,6 +1335,7 @@ impl<M: MachineCore, Q: SessionQueryProvider<M>> HeadlessSession<M, Q> {
 struct RecordingTee<'a> {
     latest: &'a mut LatestFrameCapture,
     recorder: Option<&'a mut VideoRecorder>,
+    area: PictureArea,
     /// A recorder failure, held until the run unwinds: `FrameSink` reports
     /// `MachineError`, and a broken ffmpeg pipe is not one.
     failure: Option<VideoRecordingError>,
@@ -1333,7 +1347,7 @@ impl FrameSink for RecordingTee<'_> {
         if self.failure.is_none()
             && let Some(recorder) = self.recorder.as_mut()
             && let Some(captured) = self.latest.frame()
-            && let Err(error) = recorder.push_frame(captured)
+            && let Err(error) = recorder.push_frame(&captured.cropped(self.area))
         {
             self.failure = Some(error);
         }
@@ -1397,6 +1411,7 @@ mod tests {
         cart_types: &'static [&'static str],
         native_stop: Option<StopReason>,
         extra_native_frame: bool,
+        picture_area: Option<PictureArea>,
     }
 
     impl DummyMachine {
@@ -1432,6 +1447,7 @@ mod tests {
                 cart_types: &[],
                 native_stop: None,
                 extra_native_frame: false,
+                picture_area: None,
             }
         }
 
@@ -1444,6 +1460,10 @@ mod tests {
     }
 
     impl MachineCore for DummyMachine {
+        fn picture_area(&self) -> Option<PictureArea> {
+            self.picture_area
+        }
+
         fn profile(&self) -> &MachineProfile {
             &self.profile
         }
@@ -2230,6 +2250,41 @@ mod tests {
             SessionError::Video(crate::video::VideoRecordingError::NoFrameYet)
         ));
         assert!(!session.is_recording());
+    }
+
+    /// The recording keeps the machine's picture area; the captured frame,
+    /// which screenshots use, stays whole.
+    #[test]
+    fn a_recording_keeps_only_the_picture_area() {
+        if crate::video::find_ffmpeg().is_none() {
+            emu198x_test_skip::skip!("ffmpeg not on PATH — video capture cannot be exercised");
+        }
+        let mut machine = DummyMachine::new();
+        machine.picture_area = Some(PictureArea {
+            x: 6,
+            y: 2,
+            width: 24,
+            height: 30,
+        });
+        let mut session = HeadlessSession::new(machine, 69_888);
+        session.run_frames(1).expect("frame should run");
+
+        let path =
+            std::env::temp_dir().join(format!("emu198x-session-area-{}.mp4", std::process::id()));
+        session
+            .start_video_recording(path.clone())
+            .expect("recording should start");
+        let recorder = session.recorder.as_ref().expect("recorder");
+        assert_eq!(recorder.frame_size(), (24, 30));
+        // The recorder refuses a frame of any other size.
+        session.run_frames(3).expect("frames should be recorded");
+        let whole = session.frame_capture.frame().expect("captured frame");
+        assert_eq!((whole.width, whole.height), (32, 32));
+        let summary = session
+            .stop_video_recording()
+            .expect("recording should stop cleanly");
+        let _ = std::fs::remove_file(summary.path);
+        assert_eq!(summary.frames, 3);
     }
 
     #[test]
