@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.47.3](https://github.com/emu198x/platform/compare/emu198x-ui-v0.47.2...emu198x-ui-v0.47.3) - 2026-12-17
+
+### Added
+
+- *(shell)* let a machine say which part of its frame to show
+
 ## [0.47.2](https://github.com/emu198x/platform/compare/emu198x-ui-v0.47.1...emu198x-ui-v0.47.2) - 2026-12-17
 
 ### Dependencies

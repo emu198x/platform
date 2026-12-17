@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.61.1](https://github.com/emu198x/platform/compare/emu198x-gtk-window-v0.61.0...emu198x-gtk-window-v0.61.1) - 2026-12-17
+
+### Dependencies
+
+- updated the following local packages: emu198x-shell, emu198x-ui, emu198x-native-video
+
 ## [0.61.0](https://github.com/emu198x/platform/releases/tag/emu198x-gtk-window-v0.61.0) - 2026-12-17
 
 ### Added

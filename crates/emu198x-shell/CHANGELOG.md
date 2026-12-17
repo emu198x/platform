@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.44.11](https://github.com/emu198x/platform/compare/emu198x-shell-v0.44.10...emu198x-shell-v0.44.11) - 2026-12-17
+
+### Added
+
+- *(shell)* let a machine say which part of its frame to show
+
+### Fixed
+
+- *(shell)* play recordings in the machine's own shape
+
 ## [0.44.10](https://github.com/emu198x/platform/releases/tag/emu198x-shell-v0.44.10) - 2026-12-16
 
 ### Changed
