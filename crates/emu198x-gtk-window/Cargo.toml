@@ -1,17 +1,12 @@
 [package]
 name = "emu198x-gtk-window"
 description = "The GTK4 window process the Linux machine binaries open their window in"
-version.workspace = true
-publish = false
+# Continues from the suite version it last shipped with.
+version = "0.61.0"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-
-# Not a release of its own: it ships inside every Linux machine archive, as
-# libexec/emu198x-gtk-window, built there by scripts/build-gtk-window.sh
-# before dist runs (knowledge/decisions/gtk-window-process.md).
-[package.metadata.dist]
-dist = false
+readme = "README.md"
 
 [[bin]]
 name = "emu198x-gtk-window"
@@ -19,9 +14,9 @@ path = "src/main.rs"
 required-features = ["gtk"]
 
 [dependencies]
-emu198x-shell = { path = "../emu198x-shell", version = "0.44.0" }
-emu198x-ui = { path = "../emu198x-ui", version = "0.44.0" }
-emu198x-native-video = { path = "../emu198x-native-video", version = "0.44.0" }
+emu198x-shell = { workspace = true }
+emu198x-ui = { path = "../emu198x-ui", version = "0.47.2" }
+emu198x-native-video = { path = "../emu198x-native-video", version = "0.48.2" }
 winit = { workspace = true }
 
 # GTK needs the system's libgtk-4-dev to build, so it sits behind a feature

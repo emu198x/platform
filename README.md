@@ -10,6 +10,7 @@ The crates every Emu198x machine builds on: the shared shell and its host contra
 | [`emu198x-pointer`](crates/emu198x-pointer) | [crates.io](https://crates.io/crates/emu198x-pointer) |
 | [`emu198x-win-menu`](crates/emu198x-win-menu) | [crates.io](https://crates.io/crates/emu198x-win-menu) |
 | [`emu198x-app-icon`](crates/emu198x-app-icon) | [crates.io](https://crates.io/crates/emu198x-app-icon) |
+| [`emu198x-gtk-window`](crates/emu198x-gtk-window) | [crates.io](https://crates.io/crates/emu198x-gtk-window) |
 | [`emu198x-test-skip`](crates/emu198x-test-skip) | [crates.io](https://crates.io/crates/emu198x-test-skip) |
 
 Part of [Emu198x](https://github.com/emu198x/emu198x), a family of
