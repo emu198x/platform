@@ -1185,7 +1185,8 @@ impl<M: MachineCore, Q: SessionQueryProvider<M>> HeadlessSession<M, Q> {
     /// Width and height are taken from the latest emitted frame, so callers
     /// must run at least one frame before invoking this. Frame rate is
     /// derived from the machine profile's clock and the session's native
-    /// frame timing.
+    /// frame timing. The file says what shape the machine's pixels are, from
+    /// its [`Display`](crate::display::Display), or square if it states none.
     ///
     /// # Errors
     ///
@@ -1201,11 +1202,15 @@ impl<M: MachineCore, Q: SessionQueryProvider<M>> HeadlessSession<M, Q> {
             return Err(SessionError::Video(VideoRecordingError::NoFrameYet));
         };
         let fps = compute_fps(self.machine.profile().clock.rate, self.native_frame_ticks);
-        let recorder = VideoRecorder::start(
+        let pixel_aspect = self.machine.display().map_or(1.0, |display| {
+            display.pixel_aspect_ratio(frame.width, frame.height)
+        });
+        let recorder = VideoRecorder::start_with_pixel_aspect(
             output_path,
             frame.width,
             frame.height,
             fps,
+            pixel_aspect,
             self.machine.time(),
         )?;
         self.audio_offset_at_recording_start =

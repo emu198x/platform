@@ -137,6 +137,28 @@ impl VideoRecorder {
         fps: u32,
         started_at: MachineTime,
     ) -> Result<Self, VideoRecordingError> {
+        Self::start_with_pixel_aspect(output_path, width, height, fps, 1.0, started_at)
+    }
+
+    /// Begins a recording as [`Self::start`] does, and records the shape of
+    /// the machine's pixels in the file.
+    ///
+    /// `pixel_aspect` is a pixel's width ÷ height, as
+    /// [`Display::pixel_aspect_ratio`](crate::display::Display::pixel_aspect_ratio)
+    /// gives it. It goes in the file's sample aspect ratio, so a player shows
+    /// the picture in its proper shape. The stored pixels are unaltered.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::start`].
+    pub fn start_with_pixel_aspect(
+        output_path: PathBuf,
+        width: u32,
+        height: u32,
+        fps: u32,
+        pixel_aspect: f32,
+        started_at: MachineTime,
+    ) -> Result<Self, VideoRecordingError> {
         if find_ffmpeg().is_none() {
             return Err(VideoRecordingError::FfmpegNotFound);
         }
@@ -148,7 +170,7 @@ impl VideoRecorder {
             fs::create_dir_all(parent)?;
         }
 
-        let args = video_pass_args(width, height, fps, &intermediate_path);
+        let args = video_pass_args(width, height, fps, pixel_aspect, &intermediate_path);
         let mut command = Command::new("ffmpeg");
         command
             .args(&args)
@@ -445,7 +467,22 @@ fn intermediate_audio_path(output: &Path) -> PathBuf {
     output.with_file_name(name)
 }
 
-fn video_pass_args(width: u32, height: u32, fps: u32, output: &Path) -> Vec<String> {
+/// A pixel's width ÷ height as the ratio ffmpeg's `setsar` takes, or `None`
+/// for square pixels and for a value that is not a shape.
+fn sample_aspect(pixel_aspect: f32) -> Option<String> {
+    const SCALE: f32 = 10_000.0;
+    let width = (pixel_aspect * SCALE).round();
+    let usable = width.is_finite() && width >= 1.0 && width != SCALE;
+    usable.then(|| format!("{width:.0}/{SCALE:.0}"))
+}
+
+fn video_pass_args(
+    width: u32,
+    height: u32,
+    fps: u32,
+    pixel_aspect: f32,
+    output: &Path,
+) -> Vec<String> {
     // Near-lossless H.264 with full 4:4:4 chroma. Retro framebuffers
     // routinely use INK/PAPER dither — checkerboard patterns at single-
     // pixel frequency — and the libx264 default (CRF 23 + 4:2:0 chroma
@@ -479,7 +516,7 @@ fn video_pass_args(width: u32, height: u32, fps: u32, output: &Path) -> Vec<Stri
     // Playback compatibility tradeoff: yuv444p decodes less universally
     // than yuv420p — drop back to 4:2:0 if downstream tooling rejects
     // the master.
-    vec![
+    let mut args = vec![
         "-y".to_owned(),
         "-loglevel".to_owned(),
         "error".to_owned(),
@@ -493,6 +530,13 @@ fn video_pass_args(width: u32, height: u32, fps: u32, output: &Path) -> Vec<Stri
         fps.to_string(),
         "-i".to_owned(),
         "-".to_owned(),
+    ];
+    if let Some(aspect) = sample_aspect(pixel_aspect) {
+        // Only labels the stream; `max` keeps ffmpeg from rounding it.
+        args.push("-vf".to_owned());
+        args.push(format!("setsar=sar={aspect}:max=65535"));
+    }
+    args.extend([
         "-c:v".to_owned(),
         "libx264".to_owned(),
         "-pix_fmt".to_owned(),
@@ -504,7 +548,8 @@ fn video_pass_args(width: u32, height: u32, fps: u32, output: &Path) -> Vec<Stri
         "-movflags".to_owned(),
         "+faststart".to_owned(),
         output.to_string_lossy().into_owned(),
-    ]
+    ]);
+    args
 }
 
 fn mux_pass_args(video: &Path, audio: &Path, output: &Path) -> Vec<String> {
@@ -619,8 +664,29 @@ mod tests {
     }
 
     #[test]
+    fn video_pass_args_state_only_a_pixel_shape_that_is_not_square() {
+        let filter = |pixel_aspect| {
+            let args = video_pass_args(320, 240, 50, pixel_aspect, Path::new("/tmp/out.mp4"));
+            args.iter()
+                .position(|arg| arg == "-vf")
+                .map(|at| args[at + 1].clone())
+        };
+        assert_eq!(
+            filter(0.5203).as_deref(),
+            Some("setsar=sar=5203/10000:max=65535")
+        );
+        assert_eq!(
+            filter(1.5).as_deref(),
+            Some("setsar=sar=15000/10000:max=65535")
+        );
+        for square_or_unusable in [1.0, 0.0, -1.0, f32::NAN, f32::INFINITY] {
+            assert_eq!(filter(square_or_unusable), None, "{square_or_unusable}");
+        }
+    }
+
+    #[test]
     fn video_pass_args_declare_rawvideo_and_libx264() {
-        let args = video_pass_args(320, 240, 50, Path::new("/tmp/out.mp4"));
+        let args = video_pass_args(320, 240, 50, 1.0, Path::new("/tmp/out.mp4"));
         assert!(args.iter().any(|arg| arg == "rawvideo"));
         assert!(args.iter().any(|arg| arg == "rgba"));
         assert!(args.iter().any(|arg| arg == "libx264"));
@@ -885,6 +951,57 @@ mod tests {
         assert!(!intermediate_audio_path(&output).exists());
 
         let _ = fs::remove_file(&output);
+    }
+
+    /// The MP4's `pasp` box, as (horizontal, vertical) spacing.
+    fn pixel_shape_in(path: &Path) -> Option<(u32, u32)> {
+        let bytes = fs::read(path).expect("recording should be readable");
+        let at = bytes.windows(4).position(|tag| tag == b"pasp")? + 4;
+        let term =
+            |from: usize| u32::from_be_bytes(bytes[from..from + 4].try_into().expect("four bytes"));
+        Some((term(at), term(at + 4)))
+    }
+
+    /// An A1200's frame is 1536 pixels wide and its pixels are about half as
+    /// wide as they are tall, so a file that doesn't say so plays at double
+    /// width. The shape has to survive the pass that adds the sound.
+    #[test]
+    fn a_recording_states_the_shape_of_its_pixels() {
+        let Some(_) = find_ffmpeg() else {
+            emu198x_test_skip::skip!("ffmpeg not on PATH");
+        };
+
+        let output = std::env::temp_dir().join(format!(
+            "emu198x-shell-video-aspect-{}.mp4",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&output);
+        let frame = solid_frame(32, 16, [0x80, 0x80, 0x80, 0xFF]);
+        let audio = CapturedAudio {
+            sample_rate: 44_100,
+            channels: 1,
+            samples: vec![0.0; 44_100 / 5],
+        };
+
+        let mut recorder = VideoRecorder::start_with_pixel_aspect(
+            output.clone(),
+            32,
+            16,
+            25,
+            0.5203,
+            MachineTime::new(0),
+        )
+        .expect("start should spawn ffmpeg");
+        for _ in 0..5 {
+            recorder.push_frame(&frame).expect("frame should write");
+        }
+        recorder
+            .finish(Some(&audio))
+            .expect("finish should succeed");
+
+        let shape = pixel_shape_in(&output);
+        let _ = fs::remove_file(&output);
+        assert_eq!(shape, Some((5203, 10_000)));
     }
 
     /// A silent machine must still produce a playable recording.
