@@ -366,6 +366,16 @@ pub trait MachineCore {
         None
     }
 
+    /// The part of the framebuffer a window and a recording show, when that
+    /// is less than all of it. `None` (the default) shows the whole frame.
+    ///
+    /// Asked again whenever a window or recording opens or the machine's
+    /// variant changes, so it may depend on either, but must not move from
+    /// one frame to the next.
+    fn picture_area(&self) -> Option<crate::display::PictureArea> {
+        None
+    }
+
     /// Returns the currently available capability set.
     fn capabilities(&self) -> CapabilitySet;
 

@@ -25,7 +25,9 @@ use winit::keyboard::{Key, KeyCode, ModifiersState};
 
 use crate::host_audio::HostAudio;
 use crate::menu::AppCommand;
-use crate::{HostControl, MouseButton, UiError, UiSystem, VideoFilter, export, keyboard};
+use crate::{
+    HostControl, MouseButton, PictureArea, UiError, UiSystem, VideoFilter, export, keyboard,
+};
 use crate::{media_open, quick_load};
 use emu198x_pointer as pointer;
 
@@ -334,12 +336,22 @@ impl<S: UiSystem> HostCore<S> {
             })
     }
 
-    /// The framebuffer's width stretched by the pixel aspect, and its height:
+    /// The part of the framebuffer the window shows.
+    pub(crate) fn picture(&self) -> PictureArea {
+        let (width, height) = self.system.framebuffer_size(&self.runner.runtime);
+        self.system
+            .picture_area(&self.runner.runtime)
+            .map_or(PictureArea::whole(width, height), |area| {
+                area.within(width, height)
+            })
+    }
+
+    /// The shown width stretched by the pixel aspect, and the shown height:
     /// the picture at scale 1, in logical pixels.
     pub(crate) fn display_size(&self) -> (f64, f64) {
-        let (fb_width, fb_height) = self.system.framebuffer_size(&self.runner.runtime);
+        let picture = self.picture();
         let par = f64::from(self.presentation.pixel_aspect_ratio).max(f64::MIN_POSITIVE);
-        (f64::from(fb_width) * par, f64::from(fb_height))
+        (f64::from(picture.width) * par, f64::from(picture.height))
     }
 
     /// The logical picture size for an integer `scale`: the cropped framebuffer
@@ -347,11 +359,11 @@ impl<S: UiSystem> HostCore<S> {
     /// 4:3-or-whatever shape) and then by `scale`. Used both at window creation
     /// and by the View → Window Scale menu.
     pub(crate) fn picture_size(&self, scale: u32) -> (f64, f64) {
-        let (_, fb_height) = self.system.framebuffer_size(&self.runner.runtime);
+        let picture = self.picture();
         let (display_width, _) = self.display_size();
         (
             display_width * f64::from(scale),
-            f64::from(fb_height.saturating_mul(scale)),
+            f64::from(picture.height.saturating_mul(scale)),
         )
     }
 
@@ -595,10 +607,7 @@ impl<S: UiSystem> HostCore<S> {
         let Some((width, height)) = window else {
             return (x, y);
         };
-        let (fb_w, fb_h) = self.system.framebuffer_size(&self.runner.runtime);
-        let width = f64::from(width.max(1));
-        let height = f64::from(height.max(1));
-        (x * f64::from(fb_w) / width, y * f64::from(fb_h) / height)
+        frame_position(self.picture(), (x, y), (width, height))
     }
 
     /// The cursor moved to `(x, y)` in a window whose inner size is `window`.
@@ -1172,7 +1181,8 @@ impl<S: UiSystem> HostCore<S> {
     /// running machine is untouched and the radio is pinned back to it; only a
     /// genuine emulation error from the refresh frame is fatal.
     fn switch_to_variant(&mut self, shell: &mut impl Shell, variant: &str) -> Result<(), UiError> {
-        let old_size = self.system.framebuffer_size(&self.runner.runtime);
+        let old_picture = self.picture();
+        let old_size = (old_picture.width, old_picture.height);
         if let Err(err) = self
             .system
             .switch_variant(&mut self.runner.runtime, variant)
@@ -1193,7 +1203,8 @@ impl<S: UiSystem> HostCore<S> {
         // A variant can move a machine between PAL and NTSC, which changes the
         // pixel aspect even when the framebuffer keeps its dimensions.
         self.presentation.pixel_aspect_ratio = self.current_pixel_aspect_ratio();
-        let new_size = self.system.framebuffer_size(&self.runner.runtime);
+        let new_picture = self.picture();
+        let new_size = (new_picture.width, new_picture.height);
         if new_size != old_size {
             let (w, h) = new_size;
             shell.framebuffer_resized(w, h)?;
@@ -1492,9 +1503,41 @@ fn state_root() -> Option<PathBuf> {
     Some(PathBuf::from(home).join(".emu198x/state"))
 }
 
+/// Where the point `(x, y)` of a window showing `picture` is in the machine's
+/// framebuffer.
+fn frame_position(picture: PictureArea, (x, y): (f64, f64), window: (u32, u32)) -> (f64, f64) {
+    let across = x / f64::from(window.0.max(1));
+    let down = y / f64::from(window.1.max(1));
+    (
+        f64::from(picture.x) + across * f64::from(picture.width),
+        f64::from(picture.y) + down * f64::from(picture.height),
+    )
+}
+
 #[cfg(test)]
 mod native_frame_tests {
     use super::*;
+
+    #[test]
+    fn the_cursor_lands_on_the_framebuffer_pixel_under_it() {
+        let picture = PictureArea {
+            x: 44,
+            y: 0,
+            width: 716,
+            height: 576,
+        };
+        let window = (1432, 1152);
+        assert_eq!(frame_position(picture, (0.0, 0.0), window), (44.0, 0.0));
+        assert_eq!(
+            frame_position(picture, (716.0, 576.0), window),
+            (402.0, 288.0)
+        );
+        assert_eq!(
+            frame_position(PictureArea::whole(320, 200), (320.0, 100.0), (640, 400)),
+            (160.0, 50.0)
+        );
+    }
+
     use emu198x_shell::{
         CapabilitySet, FramePacket, MachineError, MachineProfile, MachineTime, MediaSet,
         PixelFormat, ResetKind, StopReason,

@@ -169,6 +169,50 @@ pub enum Display {
     },
 }
 
+/// The part of a machine's framebuffer that its display shows.
+///
+/// A framebuffer can hold raster a set would hide, kept because tests and
+/// saved captures measure against it. A window and a recording show this part
+/// instead; a screenshot and every other capture keep the whole frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PictureArea {
+    /// First framebuffer column shown.
+    pub x: u32,
+    /// First framebuffer row shown.
+    pub y: u32,
+    /// Columns shown.
+    pub width: u32,
+    /// Rows shown.
+    pub height: u32,
+}
+
+impl PictureArea {
+    /// All of a framebuffer.
+    #[must_use]
+    pub const fn whole(width: u32, height: u32) -> Self {
+        Self {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        }
+    }
+
+    /// This area, or the whole framebuffer if it is empty or doesn't fit in
+    /// one of this size.
+    #[must_use]
+    pub fn within(self, width: u32, height: u32) -> Self {
+        let fits = |start: u32, length: u32, limit: u32| {
+            length > 0 && start.checked_add(length).is_some_and(|end| end <= limit)
+        };
+        if fits(self.x, self.width, width) && fits(self.y, self.height, height) {
+            self
+        } else {
+            Self::whole(width, height)
+        }
+    }
+}
+
 impl Display {
     /// A television whose clock differs between standards — the common case,
     /// since most chips of the era were built twice.
