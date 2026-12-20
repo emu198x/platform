@@ -167,9 +167,9 @@ pub enum ScriptStep {
         /// The events to queue.
         events: Vec<crate::InputEvent>,
     },
-    /// Run the machine for one number of native frames.
+    /// Run up to the requested number of native frame attempts.
     RunFrames {
-        /// Number of native video frames to execute.
+        /// Attempt budget, including time spent running with inactive video.
         frames: u32,
     },
     /// Run the machine for an exact number of sub-frame ticks (one
@@ -787,7 +787,7 @@ pub enum ScriptObservation {
     },
     /// Result of a frame-run step.
     RunFrames {
-        /// Number of requested native frames.
+        /// Number of requested native frame attempts.
         frames: u32,
         /// Machine time reached after the run.
         reached: crate::MachineTime,

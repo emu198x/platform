@@ -943,26 +943,17 @@ impl<M: MachineCore, Q: SessionQueryProvider<M>> HeadlessSession<M, Q> {
         self.run_request(Some(target), Some(trace_sink))
     }
 
-    /// Runs the machine for `count` native video frames.
+    /// Makes up to `count` native frame attempts. While video is inactive,
+    /// an attempt that advances machine time consumes one slot without
+    /// increasing [`Self::native_frames_completed`]. Returns the last result,
+    /// including [`StopReason::NoFrame`] if the final attempt drew nothing.
     ///
     /// # Errors
     ///
     /// Returns an error if the machine or one host-side sink rejects the
     /// execution request.
     pub fn run_frames(&mut self, count: u32) -> Result<RunResult, SessionError> {
-        if count == 0 {
-            return Ok(RunResult::new(self.time(), StopReason::ReachedTarget));
-        }
-
-        let mut last = RunResult::new(self.time(), StopReason::ReachedTarget);
-        for _ in 0..count {
-            let before = self.time();
-            last = self.run_request(None, None)?;
-            if last.stop_reason != StopReason::ReachedTarget || self.time() <= before {
-                break;
-            }
-        }
-        Ok(last)
+        self.run_frame_attempts(count, |session| session.run_request(None, None))
     }
 
     /// Runs the machine for an exact number of sub-frame ticks (one
@@ -989,8 +980,7 @@ impl<M: MachineCore, Q: SessionQueryProvider<M>> HeadlessSession<M, Q> {
         Ok(result)
     }
 
-    /// Runs the machine for `count` native video frames while emitting trace
-    /// events to one caller-provided sink.
+    /// Like [`Self::run_frames`], emitting trace events to the supplied sink.
     ///
     /// # Errors
     ///
@@ -1001,15 +991,24 @@ impl<M: MachineCore, Q: SessionQueryProvider<M>> HeadlessSession<M, Q> {
         count: u32,
         trace_sink: &mut dyn TraceSink,
     ) -> Result<RunResult, SessionError> {
-        if count == 0 {
-            return Ok(RunResult::new(self.time(), StopReason::ReachedTarget));
-        }
+        self.run_frame_attempts(count, |session| session.run_request(None, Some(trace_sink)))
+    }
 
+    fn run_frame_attempts(
+        &mut self,
+        count: u32,
+        mut attempt: impl FnMut(&mut Self) -> Result<RunResult, SessionError>,
+    ) -> Result<RunResult, SessionError> {
         let mut last = RunResult::new(self.time(), StopReason::ReachedTarget);
         for _ in 0..count {
             let before = self.time();
-            last = self.run_request(None, Some(trace_sink))?;
-            if last.stop_reason != StopReason::ReachedTarget || self.time() <= before {
+            last = attempt(self)?;
+            if self.time() <= before
+                || !matches!(
+                    last.stop_reason,
+                    StopReason::ReachedTarget | StopReason::NoFrame
+                )
+            {
                 break;
             }
         }
@@ -1410,6 +1409,7 @@ mod tests {
         frames_run: u32,
         cart_types: &'static [&'static str],
         native_stop: Option<StopReason>,
+        blank_attempts: u32,
         extra_native_frame: bool,
         picture_area: Option<PictureArea>,
     }
@@ -1446,6 +1446,7 @@ mod tests {
                 frames_run: 0,
                 cart_types: &[],
                 native_stop: None,
+                blank_attempts: 0,
                 extra_native_frame: false,
                 picture_area: None,
             }
@@ -1495,6 +1496,11 @@ mod tests {
         }
 
         fn run_frame(&mut self, host: &mut HostIo<'_>) -> Result<RunResult, MachineError> {
+            if self.blank_attempts > 0 {
+                self.blank_attempts -= 1;
+                self.time = self.time.saturating_add(3);
+                return Ok(RunResult::new(self.time, StopReason::NoFrame));
+            }
             if let Some(reason) = self.native_stop {
                 self.time = self.time.saturating_add(3);
                 return Ok(RunResult::new(self.time, reason));
@@ -1812,9 +1818,44 @@ mod tests {
     }
 
     #[test]
+    fn inactive_video_consumes_attempts_without_counting_frames() {
+        for traced in [false, true] {
+            for (count, frames, reason) in [
+                (2, 0, StopReason::NoFrame),
+                (4, 2, StopReason::ReachedTarget),
+            ] {
+                let mut machine = DummyMachine::new();
+                machine.blank_attempts = 2;
+                let mut session = HeadlessSession::new(machine, 1);
+                let result = if traced {
+                    session.run_frames_with_trace_sink(count, &mut NullTraceSink)
+                } else {
+                    session.run_frames(count)
+                }
+                .expect("bounded run");
+                assert_eq!(result.stop_reason, reason);
+                assert_eq!(session.time().get(), 6 + frames * DUMMY_FRAME_TICKS);
+                assert_eq!(session.frames_emitted(), frames);
+                assert_eq!(session.native_frames_completed(), frames);
+            }
+        }
+    }
+
+    #[test]
+    fn no_frame_without_clock_progress_stops_immediately() {
+        let mut machine = DummyMachine::new();
+        machine.time = MachineTime::new(u64::MAX);
+        machine.blank_attempts = 2;
+        let mut session = HeadlessSession::new(machine, 1);
+        let result = session.run_frames(5).expect("stalled clock");
+        assert_eq!(result.stop_reason, StopReason::NoFrame);
+        assert_eq!(session.machine().blank_attempts, 1);
+    }
+
+    #[test]
     fn native_stops_do_not_fabricate_frames_or_retry_the_remaining_count() {
         for reason in [
-            StopReason::NoFrame,
+            StopReason::Breakpoint,
             StopReason::Halted,
             StopReason::WaitingForInput,
         ] {
