@@ -157,7 +157,7 @@ where
 {
     registry.register(Box::new(ScriptStepTool::common(
         "run_frames",
-        "Run up to the requested number of native video frames. Check stop_reason for an early stop, including NoFrame when video is temporarily inactive.",
+        "Run up to the requested number of native frame attempts. An advancing attempt with no video counts against the budget. stop_reason describes the last attempt. NoFrame means it drew nothing. A stalled clock or another stop such as a breakpoint ends the run early.",
         json!({
             "type": "object",
             "properties": { "frames": { "type": "integer", "minimum": 0 } },
