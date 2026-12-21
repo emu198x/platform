@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.44.12](https://github.com/emu198x/platform/compare/emu198x-shell-v0.44.11...emu198x-shell-v0.44.12) - 2026-12-21
+
+### Fixed
+
+- *(shell)* count only completed fields in headless runs
+- *(shell)* keep headless runs going while video is inactive
+
 ## [0.44.11](https://github.com/emu198x/platform/compare/emu198x-shell-v0.44.10...emu198x-shell-v0.44.11) - 2026-12-17
 
 ### Added
