@@ -26,6 +26,10 @@ use crate::video::{
     VideoRecorder, VideoRecordingError, VideoRecordingSummary, compute_fps, trim_audio_after,
 };
 
+// Host retry policy, not a hardware frame length: a runtime attempt is
+// already bounded, and only a real field resets this consecutive-miss limit.
+const MAX_CONSECUTIVE_NO_FRAME_ATTEMPTS: u32 = 120;
+
 /// Error surfaced by shared headless session helpers.
 #[derive(Debug, Error)]
 pub enum SessionError {
@@ -444,7 +448,7 @@ impl<M: MachineCore, Q: SessionQueryProvider<M>> HeadlessSession<M, Q> {
         }
     }
 
-    /// Runs native frames until the machine reports `boot.detected = true`.
+    /// Polls after bounded native-frame attempts until `boot.detected = true`.
     ///
     /// # Errors
     ///
@@ -456,7 +460,7 @@ impl<M: MachineCore, Q: SessionQueryProvider<M>> HeadlessSession<M, Q> {
         <Self as SessionDriver>::wait_for_boot(self, max_frames)
     }
 
-    /// Runs native frames until the machine reports `boot.detected = true`,
+    /// Polls after bounded native-frame attempts until `boot.detected = true`,
     /// emitting trace events to one caller-provided sink for this wait.
     ///
     /// # Errors
@@ -481,7 +485,7 @@ impl<M: MachineCore, Q: SessionQueryProvider<M>> HeadlessSession<M, Q> {
         }
 
         for frames in 1..=max_frames {
-            let result = self.run_frames_with_trace_sink(1, trace_sink)?;
+            let result = self.run_request(None, Some(trace_sink))?;
             state = self.boot_query_state()?;
             if state.detected {
                 return Ok(BootWaitResult {
@@ -499,7 +503,7 @@ impl<M: MachineCore, Q: SessionQueryProvider<M>> HeadlessSession<M, Q> {
         })
     }
 
-    /// Runs native frames until one text-bearing query contains one substring.
+    /// Polls after bounded native-frame attempts until one text query contains a substring.
     ///
     /// The query value must be either one string or one array of strings.
     ///
@@ -526,7 +530,7 @@ impl<M: MachineCore, Q: SessionQueryProvider<M>> HeadlessSession<M, Q> {
         }
 
         for frames in 1..=max_frames {
-            let result = self.run_frames(1)?;
+            let result = self.run_request(None, None)?;
             if let Some((line, matched_text)) = self.query_text_contains(path, needle)? {
                 return Ok(QueryTextWaitResult {
                     path: path.to_owned(),
@@ -546,7 +550,7 @@ impl<M: MachineCore, Q: SessionQueryProvider<M>> HeadlessSession<M, Q> {
         })
     }
 
-    /// Runs native frames until one text-bearing query contains one substring,
+    /// Polls after bounded native-frame attempts until one text query contains a substring,
     /// emitting trace events to one caller-provided sink for this wait.
     ///
     /// The query value must be either one string or one array of strings.
@@ -575,7 +579,7 @@ impl<M: MachineCore, Q: SessionQueryProvider<M>> HeadlessSession<M, Q> {
         }
 
         for frames in 1..=max_frames {
-            let result = self.run_frames_with_trace_sink(1, trace_sink)?;
+            let result = self.run_request(None, Some(trace_sink))?;
             if let Some((line, matched_text)) = self.query_text_contains(path, needle)? {
                 return Ok(QueryTextWaitResult {
                     path: path.to_owned(),
@@ -595,8 +599,8 @@ impl<M: MachineCore, Q: SessionQueryProvider<M>> HeadlessSession<M, Q> {
         })
     }
 
-    /// Runs native frames until one boolean query path reaches one target
-    /// value.
+    /// Polls after bounded native-frame attempts until a boolean query reaches
+    /// its target value.
     ///
     /// # Errors
     ///
@@ -619,7 +623,7 @@ impl<M: MachineCore, Q: SessionQueryProvider<M>> HeadlessSession<M, Q> {
         }
 
         for frames in 1..=max_frames {
-            let result = self.run_frames(1)?;
+            let result = self.run_request(None, None)?;
             if self.query_bool_at(path)? == expected {
                 return Ok(QueryBoolWaitResult {
                     path: path.to_owned(),
@@ -943,17 +947,54 @@ impl<M: MachineCore, Q: SessionQueryProvider<M>> HeadlessSession<M, Q> {
         self.run_request(Some(target), Some(trace_sink))
     }
 
-    /// Makes up to `count` native frame attempts. While video is inactive,
-    /// an attempt that advances machine time consumes one slot without
-    /// increasing [`Self::native_frames_completed`]. Returns the last result,
-    /// including [`StopReason::NoFrame`] if the final attempt drew nothing.
+    /// Runs up to `count` completed native video fields.
+    ///
+    /// A progressing `NoFrame` attempt consumes no field. Retry up to 120
+    /// consecutive such attempts per field; stop on the 120th miss, on no
+    /// clock progress, or on any other non-target stop. No nominal-time
+    /// fallback is used. Zero fields perform no execution.
     ///
     /// # Errors
     ///
     /// Returns an error if the machine or one host-side sink rejects the
     /// execution request.
     pub fn run_frames(&mut self, count: u32) -> Result<RunResult, SessionError> {
-        self.run_frame_attempts(count, |session| session.run_request(None, None))
+        self.run_frames_inner(count, None)
+    }
+
+    fn run_frames_inner(
+        &mut self,
+        count: u32,
+        mut trace_sink: Option<&mut dyn TraceSink>,
+    ) -> Result<RunResult, SessionError> {
+        let mut last = RunResult::new(self.time(), StopReason::ReachedTarget);
+        let mut remaining = count;
+        let mut consecutive_misses = 0;
+        while remaining != 0 {
+            let before = self.time();
+            last = match trace_sink.as_mut() {
+                Some(sink) => self.run_request(None, Some(&mut **sink))?,
+                None => self.run_request(None, None)?,
+            };
+            if self.time() <= before {
+                break;
+            }
+            match last.stop_reason {
+                StopReason::ReachedTarget => {
+                    // run_request already validated exactly one delivered field.
+                    remaining -= 1;
+                    consecutive_misses = 0;
+                }
+                StopReason::NoFrame => {
+                    consecutive_misses += 1;
+                    if consecutive_misses == MAX_CONSECUTIVE_NO_FRAME_ATTEMPTS {
+                        break;
+                    }
+                }
+                _ => break,
+            }
+        }
+        Ok(last)
     }
 
     /// Runs the machine for an exact number of sub-frame ticks (one
@@ -980,7 +1021,8 @@ impl<M: MachineCore, Q: SessionQueryProvider<M>> HeadlessSession<M, Q> {
         Ok(result)
     }
 
-    /// Like [`Self::run_frames`], emitting trace events to the supplied sink.
+    /// Like [`Self::run_frames`], with trace events from every attempt delivered
+    /// to the caller-provided sink.
     ///
     /// # Errors
     ///
@@ -991,28 +1033,7 @@ impl<M: MachineCore, Q: SessionQueryProvider<M>> HeadlessSession<M, Q> {
         count: u32,
         trace_sink: &mut dyn TraceSink,
     ) -> Result<RunResult, SessionError> {
-        self.run_frame_attempts(count, |session| session.run_request(None, Some(trace_sink)))
-    }
-
-    fn run_frame_attempts(
-        &mut self,
-        count: u32,
-        mut attempt: impl FnMut(&mut Self) -> Result<RunResult, SessionError>,
-    ) -> Result<RunResult, SessionError> {
-        let mut last = RunResult::new(self.time(), StopReason::ReachedTarget);
-        for _ in 0..count {
-            let before = self.time();
-            last = attempt(self)?;
-            if self.time() <= before
-                || !matches!(
-                    last.stop_reason,
-                    StopReason::ReachedTarget | StopReason::NoFrame
-                )
-            {
-                break;
-            }
-        }
-        Ok(last)
+        self.run_frames_inner(count, Some(trace_sink))
     }
 
     /// Reports a final frame that holds a single colour, so a run that
@@ -1378,13 +1399,17 @@ where
     fn run_frames(&mut self, count: u32) -> Result<RunResult, SessionError> {
         Self::run_frames(self, count)
     }
+
+    fn run_frame_attempt(&mut self) -> Result<RunResult, SessionError> {
+        self.run_request(None, None)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::capability::CapabilitySet;
-    use crate::host::{AudioPacket, FramePacket, PixelFormat};
+    use crate::host::{AudioPacket, FramePacket, PixelFormat, TraceEvent};
     use crate::machine::{
         Family, MachineId, MachineProfile, ProfileId, Region, ResetKind, StopReason,
     };
@@ -1393,6 +1418,7 @@ mod tests {
     use crate::time::{ClockDesc, ClockRate};
     use crate::{MediaImage, MediaKind};
     use serde_json::json;
+    use std::collections::VecDeque;
 
     const DUMMY_FRAME_TICKS: u64 = 69_888;
     const DUMMY_FRAME_PIXELS: [u8; 32 * 32] = [1; 32 * 32];
@@ -1409,7 +1435,9 @@ mod tests {
         frames_run: u32,
         cart_types: &'static [&'static str],
         native_stop: Option<StopReason>,
-        blank_attempts: u32,
+        native_plan: VecDeque<Option<StopReason>>,
+        native_attempts: u32,
+        native_stop_advances: bool,
         extra_native_frame: bool,
         picture_area: Option<PictureArea>,
     }
@@ -1446,7 +1474,9 @@ mod tests {
                 frames_run: 0,
                 cart_types: &[],
                 native_stop: None,
-                blank_attempts: 0,
+                native_plan: VecDeque::new(),
+                native_attempts: 0,
+                native_stop_advances: true,
                 extra_native_frame: false,
                 picture_area: None,
             }
@@ -1496,22 +1526,35 @@ mod tests {
         }
 
         fn run_frame(&mut self, host: &mut HostIo<'_>) -> Result<RunResult, MachineError> {
-            if self.blank_attempts > 0 {
-                self.blank_attempts -= 1;
-                self.time = self.time.saturating_add(3);
-                return Ok(RunResult::new(self.time, StopReason::NoFrame));
-            }
-            if let Some(reason) = self.native_stop {
-                self.time = self.time.saturating_add(3);
-                return Ok(RunResult::new(self.time, reason));
-            }
-            let duration = self.frame_durations.map_or(DUMMY_FRAME_TICKS, |durations| {
-                durations[self.frames_run as usize % 2]
-            });
-            let result = self.run_until(self.time.saturating_add(duration), host)?;
-            if self.extra_native_frame {
-                self.run_until(self.time.saturating_add(duration), host)?;
-            }
+            self.native_attempts += 1;
+            let result =
+                if let Some(reason) = self.native_plan.pop_front().unwrap_or(self.native_stop) {
+                    self.received_inputs.extend_from_slice(host.input_events);
+                    if self.native_stop_advances {
+                        self.time = self.time.saturating_add(3);
+                        host.audio_sink.push_audio(AudioPacket {
+                            timestamp: self.time,
+                            sample_rate: 44_100,
+                            channels: 1,
+                            samples: &[0.0, 0.5],
+                        })?;
+                    }
+                    RunResult::new(self.time, reason)
+                } else {
+                    let duration = self.frame_durations.map_or(DUMMY_FRAME_TICKS, |durations| {
+                        durations[self.frames_run as usize % 2]
+                    });
+                    let result = self.run_until(self.time.saturating_add(duration), host)?;
+                    if self.extra_native_frame {
+                        self.run_until(self.time.saturating_add(duration), host)?;
+                    }
+                    result
+                };
+            host.trace_sink.push_trace(TraceEvent {
+                timestamp: self.time,
+                kind: "dummy.native_attempt".into(),
+                payload: &[],
+            })?;
             Ok(result)
         }
 
@@ -1817,62 +1860,254 @@ mod tests {
         assert_eq!(session.machine().received_inputs.len(), 1);
     }
 
+    #[derive(Default)]
+    struct AttemptTrace(Vec<MachineTime>);
+
+    impl TraceSink for AttemptTrace {
+        fn push_trace(&mut self, event: TraceEvent<'_>) -> Result<(), MachineError> {
+            self.0.push(event.timestamp);
+            Ok(())
+        }
+    }
+
+    fn run_test_frames(
+        session: &mut HeadlessSession<DummyMachine>,
+        count: u32,
+        traced: bool,
+        trace: &mut AttemptTrace,
+    ) -> RunResult {
+        if traced {
+            session.run_frames_with_trace_sink(count, trace)
+        } else {
+            session.run_frames(count)
+        }
+        .expect("native frame request")
+    }
+
     #[test]
-    fn inactive_video_consumes_attempts_without_counting_frames() {
+    fn progressing_no_frame_retries_without_counting_a_field() {
         for traced in [false, true] {
-            for (count, frames, reason) in [
-                (2, 0, StopReason::NoFrame),
-                (4, 2, StopReason::ReachedTarget),
-            ] {
-                let mut machine = DummyMachine::new();
-                machine.blank_attempts = 2;
-                let mut session = HeadlessSession::new(machine, 1);
-                let result = if traced {
-                    session.run_frames_with_trace_sink(count, &mut NullTraceSink)
-                } else {
-                    session.run_frames(count)
-                }
-                .expect("bounded run");
-                assert_eq!(result.stop_reason, reason);
-                assert_eq!(session.time().get(), 6 + frames * DUMMY_FRAME_TICKS);
-                assert_eq!(session.frames_emitted(), frames);
-                assert_eq!(session.native_frames_completed(), frames);
+            let mut machine = DummyMachine::with_alternating_frames();
+            machine.native_plan = [
+                Some(StopReason::NoFrame),
+                Some(StopReason::NoFrame),
+                None,
+                Some(StopReason::NoFrame),
+                None,
+            ]
+            .into();
+            let mut session = HeadlessSession::new(machine, 1);
+            let input = InputEvent::Key {
+                name: "a".into(),
+                pressed: true,
+            };
+            session.queue_input(input.clone());
+            let mut trace = AttemptTrace::default();
+            let result = run_test_frames(&mut session, 2, traced, &mut trace);
+
+            assert_eq!(result.stop_reason, StopReason::ReachedTarget);
+            assert_eq!(result.reached, MachineTime::new(18));
+            assert_eq!(session.time(), result.reached);
+            assert_eq!(session.last_run_result(), Some(result));
+            assert_eq!(session.native_frames_completed(), 2);
+            assert_eq!(session.frames_emitted(), 2);
+            assert_eq!(session.machine().frames_run, 2);
+            assert_eq!(session.machine().native_attempts, 5);
+            assert_eq!(session.machine().received_inputs, vec![input]);
+            assert_eq!(
+                session.audio_capture.audio().expect("audio").samples.len(),
+                10
+            );
+            if traced {
+                assert_eq!(trace.0, [3, 6, 11, 14, 18].map(MachineTime::new));
+            } else {
+                assert!(trace.0.is_empty());
             }
         }
     }
 
     #[test]
-    fn no_frame_without_clock_progress_stops_immediately() {
-        let mut machine = DummyMachine::new();
-        machine.time = MachineTime::new(u64::MAX);
-        machine.blank_attempts = 2;
-        let mut session = HeadlessSession::new(machine, 1);
-        let result = session.run_frames(5).expect("stalled clock");
-        assert_eq!(result.stop_reason, StopReason::NoFrame);
-        assert_eq!(session.machine().blank_attempts, 1);
+    fn a_permanently_blank_machine_stops_at_the_consecutive_miss_limit() {
+        for traced in [false, true] {
+            let mut machine = DummyMachine::new();
+            machine.native_stop = Some(StopReason::NoFrame);
+            let mut session = HeadlessSession::new(machine, 1);
+            let mut trace = AttemptTrace::default();
+            let result = run_test_frames(&mut session, 300, traced, &mut trace);
+
+            assert_eq!(result.stop_reason, StopReason::NoFrame);
+            assert_eq!(
+                session.machine().native_attempts,
+                MAX_CONSECUTIVE_NO_FRAME_ATTEMPTS
+            );
+            assert_eq!(
+                result.reached.get(),
+                3 * u64::from(MAX_CONSECUTIVE_NO_FRAME_ATTEMPTS)
+            );
+            assert_eq!(session.last_run_result(), Some(result));
+            assert_eq!(session.native_frames_completed(), 0);
+            assert_eq!(session.frames_emitted(), 0);
+            assert!(session.latest_frame().is_none());
+            assert!(session.audio_wav_bytes().is_ok());
+        }
     }
 
     #[test]
-    fn native_stops_do_not_fabricate_frames_or_retry_the_remaining_count() {
-        for reason in [
-            StopReason::Breakpoint,
-            StopReason::Halted,
-            StopReason::WaitingForInput,
+    fn a_completed_field_resets_the_miss_limit_and_partial_stops_stay_visible() {
+        for traced in [false, true] {
+            let mut machine = DummyMachine::with_alternating_frames();
+            for _ in 0..2 {
+                for _ in 1..MAX_CONSECUTIVE_NO_FRAME_ATTEMPTS {
+                    machine.native_plan.push_back(Some(StopReason::NoFrame));
+                }
+                machine.native_plan.push_back(None);
+            }
+            machine.native_stop = Some(StopReason::NoFrame);
+            let mut session = HeadlessSession::new(machine, 1);
+            let mut trace = AttemptTrace::default();
+
+            let result = run_test_frames(&mut session, 2, traced, &mut trace);
+            assert_eq!(result.stop_reason, StopReason::ReachedTarget);
+            assert_eq!(session.native_frames_completed(), 2);
+            assert_eq!(
+                session.machine().native_attempts,
+                2 * MAX_CONSECUTIVE_NO_FRAME_ATTEMPTS
+            );
+
+            let before = session.latest_frame().expect("last field").timestamp;
+            let result = run_test_frames(&mut session, 3, traced, &mut trace);
+            assert_eq!(result.stop_reason, StopReason::NoFrame);
+            assert_eq!(session.native_frames_completed(), 2);
+            assert_eq!(session.frames_emitted(), 2);
+            assert_eq!(
+                session.latest_frame().expect("last field").timestamp,
+                before
+            );
+            assert_eq!(session.last_run_result(), Some(result));
+
+            // A later caller can try again: the limit is request-local.
+            session.machine_mut().native_stop = None;
+            let result = run_test_frames(&mut session, 1, traced, &mut trace);
+            assert_eq!(result.stop_reason, StopReason::ReachedTarget);
+            assert_eq!(session.native_frames_completed(), 3);
+        }
+    }
+
+    #[test]
+    fn incomplete_request_reports_only_actual_fields() {
+        for traced in [false, true] {
+            let mut machine = DummyMachine::with_alternating_frames();
+            machine.native_plan.push_back(None);
+            machine.native_stop = Some(StopReason::NoFrame);
+            let mut session = HeadlessSession::new(machine, 1);
+            let mut trace = AttemptTrace::default();
+            let result = run_test_frames(&mut session, 3, traced, &mut trace);
+
+            assert_eq!(result.stop_reason, StopReason::NoFrame);
+            assert_eq!(session.native_frames_completed(), 1);
+            assert_eq!(session.frames_emitted(), 1);
+            assert_eq!(
+                session.latest_frame().expect("first field").timestamp.get(),
+                5
+            );
+            assert_eq!(
+                result.reached.get(),
+                5 + 3 * u64::from(MAX_CONSECUTIVE_NO_FRAME_ATTEMPTS)
+            );
+            assert_eq!(
+                session.machine().native_attempts,
+                1 + MAX_CONSECUTIVE_NO_FRAME_ATTEMPTS
+            );
+        }
+    }
+
+    #[test]
+    fn a_stalled_no_frame_or_other_stop_is_not_retried() {
+        for (reason, progresses) in [
+            (StopReason::NoFrame, false),
+            (StopReason::Halted, true),
+            (StopReason::WaitingForInput, true),
+            (StopReason::Breakpoint, true),
         ] {
             for traced in [false, true] {
                 let mut machine = DummyMachine::new();
                 machine.native_stop = Some(reason);
+                machine.native_stop_advances = progresses;
                 let mut session = HeadlessSession::new(machine, 1);
-                let result = if traced {
-                    session.run_frames_with_trace_sink(5, &mut NullTraceSink)
-                } else {
-                    session.run_frames(5)
-                }
-                .expect("explicit stop");
+                let result = run_test_frames(&mut session, 5, traced, &mut AttemptTrace::default());
                 assert_eq!(result.stop_reason, reason);
-                assert_eq!(session.time().get(), 3);
+                assert_eq!(session.time().get(), if progresses { 3 } else { 0 });
+                assert_eq!(session.machine().native_attempts, 1);
+                assert_eq!(session.native_frames_completed(), 0);
                 assert_eq!(session.frames_emitted(), 0);
             }
+        }
+    }
+
+    #[test]
+    fn boot_wait_still_polls_after_each_bounded_attempt() {
+        for traced in [false, true] {
+            let mut machine = DummyMachine::new();
+            machine.time = MachineTime::new(3 * DUMMY_FRAME_TICKS - 1);
+            machine.native_stop = Some(StopReason::NoFrame);
+            let mut session = HeadlessSession::new_with_query_provider(
+                machine,
+                DUMMY_FRAME_TICKS,
+                DummyQueryProvider,
+            );
+            let result = if traced {
+                session.wait_for_boot_with_trace_sink(1, &mut NullTraceSink)
+            } else {
+                session.wait_for_boot(1)
+            }
+            .expect("boot detected during one bounded attempt");
+            assert_eq!(result.frames, 1);
+            assert_eq!(session.machine().native_attempts, 1);
+            assert_eq!(result.reached.get(), 3 * DUMMY_FRAME_TICKS + 2);
+            assert_eq!(session.native_frames_completed(), 0);
+        }
+    }
+
+    #[test]
+    fn query_waits_still_poll_after_each_bounded_attempt() {
+        let new_machine = |threshold: u64| {
+            let mut machine = DummyMachine::new();
+            machine.time = MachineTime::new(threshold - 1);
+            machine.native_stop = Some(StopReason::NoFrame);
+            machine
+        };
+        let mut boolean = HeadlessSession::new_with_query_provider(
+            new_machine(2 * DUMMY_FRAME_TICKS),
+            DUMMY_FRAME_TICKS,
+            DummyQueryProvider,
+        );
+        let result = boolean
+            .wait_for_query_bool("dummy.flag", true, 1)
+            .expect("boolean observed during one attempt");
+        assert_eq!(result.frames, 1);
+        assert_eq!(boolean.machine().native_attempts, 1);
+        assert_eq!(boolean.native_frames_completed(), 0);
+
+        for traced in [false, true] {
+            let mut text = HeadlessSession::new_with_query_provider(
+                new_machine(4 * DUMMY_FRAME_TICKS),
+                DUMMY_FRAME_TICKS,
+                DummyQueryProvider,
+            );
+            let result = if traced {
+                text.wait_for_query_text_contains_with_trace_sink(
+                    "screen.text.lines",
+                    "MANIC MINER",
+                    1,
+                    &mut NullTraceSink,
+                )
+            } else {
+                text.wait_for_query_text_contains("screen.text.lines", "MANIC MINER", 1)
+            }
+            .expect("text observed during one attempt");
+            assert_eq!(result.frames, 1);
+            assert_eq!(text.machine().native_attempts, 1);
+            assert_eq!(text.native_frames_completed(), 0);
         }
     }
 
@@ -2495,9 +2730,17 @@ mod tests {
         session
             .start_video_recording(path.clone())
             .expect("start should succeed");
+        session.machine_mut().native_plan.extend([
+            Some(StopReason::NoFrame),
+            None,
+            Some(StopReason::NoFrame),
+        ]);
         session
             .run_frames(10)
-            .expect("ten frames should run while recording");
+            .expect("ten real fields should run while recording");
+        assert_eq!(session.machine().native_attempts, 13); // warmup + fields + misses
+        assert_eq!(session.native_frames_completed(), 11);
+        assert_eq!(session.frames_emitted(), 11);
 
         let summary = session.stop_video_recording().expect("stop should succeed");
         assert_eq!(summary.frames, 10);
