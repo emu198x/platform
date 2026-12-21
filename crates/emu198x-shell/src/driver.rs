@@ -47,12 +47,23 @@ pub trait SessionDriver {
     /// Returns [`SessionError`] if the machine rejects the command.
     fn command(&mut self, command: &ControlCommand) -> Result<(), SessionError>;
 
-    /// Runs `count` native frames.
+    /// Runs up to `count` completed native fields, with bounded host retries.
     ///
     /// # Errors
     ///
     /// Returns [`SessionError`] if the machine rejects a run.
     fn run_frames(&mut self, count: u32) -> Result<RunResult, SessionError>;
+
+    /// Performs a single bounded native-frame attempt for predicate polling.
+    ///
+    /// Hosts that retry no-frame intervals in `run_frames` override this
+    /// method so waits can observe state even while video is inactive.
+    ///
+    /// # Errors
+    /// Returns [`SessionError`] if the machine rejects the attempt.
+    fn run_frame_attempt(&mut self) -> Result<RunResult, SessionError> {
+        self.run_frames(1)
+    }
 
     /// Reads one query path that answers yes or no.
     ///
@@ -70,7 +81,7 @@ pub trait SessionDriver {
             })
     }
 
-    /// Runs native frames until the machine reports `boot.detected = true`.
+    /// Polls after bounded native-frame attempts until `boot.detected = true`.
     ///
     /// Provided, so both hosts wait for boot the same way. A machine already
     /// booted returns immediately having run nothing.
@@ -92,7 +103,7 @@ pub trait SessionDriver {
         }
 
         for frames in 1..=max_frames {
-            let result = self.run_frames(1)?;
+            let result = self.run_frame_attempt()?;
             state = boot_query_state(self)?;
             if state.detected {
                 return Ok(BootWaitResult {
