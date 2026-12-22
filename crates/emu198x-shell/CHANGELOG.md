@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.44.16](https://github.com/emu198x/platform/compare/emu198x-shell-v0.44.15...emu198x-shell-v0.44.16) - 2026-12-22
+
+### Fixed
+
+- *(shell)* read up to 64 KiB of memory in one call
+
 ## [0.44.15](https://github.com/emu198x/platform/compare/emu198x-shell-v0.44.14...emu198x-shell-v0.44.15) - 2026-12-22
 
 ### Fixed
