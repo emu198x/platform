@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.44.14](https://github.com/emu198x/platform/compare/emu198x-shell-v0.44.13...emu198x-shell-v0.44.14) - 2026-12-22
+
+### Fixed
+
+- *(shell)* steer up when a gamepad stick is pushed up
+
 ## [0.44.13](https://github.com/emu198x/platform/compare/emu198x-shell-v0.44.12...emu198x-shell-v0.44.13) - 2026-12-22
 
 ### Added
