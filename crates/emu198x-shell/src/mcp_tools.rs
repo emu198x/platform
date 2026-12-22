@@ -663,25 +663,31 @@ where
     );
     common(
         "run_until_pc",
-        "Step whole instructions until PC reaches `addr`, or `max_steps` elapse.",
+        "Step whole instructions until PC reaches `addr`, or `max_steps` elapse. \
+         `when` makes an arrival count only if a flag, register or memory byte matches.",
         json!({
             "type": "object",
             "required": ["addr"],
             "properties": {
                 "addr":      { "type": "integer" },
-                "max_steps": { "type": "integer", "minimum": 1 }
+                "max_steps": { "type": "integer", "minimum": 1 },
+                "when":      stop_condition_schema(),
+                "skip":      { "type": "integer", "minimum": 0, "description": "Arrivals to pass first: 4 stops on the fifth. With `when`, only arrivals where it holds count." }
             }
         }),
     );
     common(
         "run_until_any_pc",
-        "Step whole instructions until PC matches any entry in `targets`, or `max_steps` elapse.",
+        "Step whole instructions until PC matches any entry in `targets`, or `max_steps` elapse. \
+         `when` makes an arrival count only if a flag, register or memory byte matches.",
         json!({
             "type": "object",
             "required": ["targets"],
             "properties": {
                 "targets":   { "type": "array", "minItems": 1, "items": { "type": "integer" } },
-                "max_steps": { "type": "integer", "minimum": 1 }
+                "max_steps": { "type": "integer", "minimum": 1 },
+                "when":      stop_condition_schema(),
+                "skip":      { "type": "integer", "minimum": 0, "description": "Arrivals to pass first: 4 stops on the fifth. With `when`, only arrivals where it holds count." }
             }
         }),
     );
@@ -711,6 +717,43 @@ where
         }),
         run: run_io_trace,
     }));
+}
+
+/// The `when` condition of the steps that run to an address.
+fn stop_condition_schema() -> serde_json::Value {
+    json!({
+        "description":
+            "Count an arrival only if this holds. Registers use their `query_cpu` names.",
+        "oneOf": [
+            {
+                "type": "object",
+                "required": ["flag", "is"],
+                "additionalProperties": false,
+                "properties": {
+                    "flag": { "enum": ["carry", "zero"] },
+                    "is":   { "type": "boolean" }
+                }
+            },
+            {
+                "type": "object",
+                "required": ["reg", "eq"],
+                "additionalProperties": false,
+                "properties": {
+                    "reg": { "type": "string" },
+                    "eq":  { "type": "integer", "minimum": 0 }
+                }
+            },
+            {
+                "type": "object",
+                "required": ["addr", "eq"],
+                "additionalProperties": false,
+                "properties": {
+                    "addr": { "type": "integer", "minimum": 0 },
+                    "eq":   { "type": "integer", "minimum": 0, "maximum": 255 }
+                }
+            }
+        ]
+    })
 }
 
 /// (Amiga, NES) still shadows the generic one.

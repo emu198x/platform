@@ -37,6 +37,7 @@ pub mod query;
 pub mod script;
 pub mod session;
 pub mod startup_media;
+pub mod stop_condition;
 pub mod time;
 pub mod variants;
 pub mod video;
