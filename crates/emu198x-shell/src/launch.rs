@@ -23,6 +23,7 @@ use std::str::FromStr;
 
 use serde_json::{Map, Value};
 
+use crate::asset::read_media_asset;
 use crate::machine::MachineCore;
 use crate::mcp::{Server, ServerInfo, ToolRegistry, serve_stdio};
 use crate::mcp_tools::register_tools_for;
@@ -206,6 +207,23 @@ pub fn resolve_rom(
 /// Returns a message with the path when the file cannot be read.
 pub fn read_rom(path: &Path, what: &str) -> Result<Vec<u8>, LaunchError> {
     fs::read(path)
+        .map_err(|err| LaunchError::Run(format!("failed to read {what} {}: {err}", path.display())))
+}
+
+/// Read a media image given on the command line, opening a zip that holds
+/// one, and naming `what` in the error. `PATH.zip#NAME` or `PATH.zip#INDEX`
+/// picks one member of several.
+///
+/// Use this, not [`read_rom`], for anything a user may keep zipped: a machine
+/// handed the archive's own bytes can start and report success.
+///
+/// # Errors
+///
+/// Returns a message with the path when the file cannot be read, or when a
+/// zip does not hold one image of this `kind`.
+pub fn read_media(path: &Path, kind: MediaKind, what: &str) -> Result<Vec<u8>, LaunchError> {
+    read_media_asset(path, kind)
+        .map(|loaded| loaded.bytes)
         .map_err(|err| LaunchError::Run(format!("failed to read {what} {}: {err}", path.display())))
 }
 
@@ -909,6 +927,16 @@ mod tests {
                 read_rom(&file, "test ROM").expect("read authored bytes"),
                 [0x12, 0x34]
             );
+            // `read_rom` hands a zip over as it is; `read_media` refuses one it
+            // cannot open and names the flag.
+            assert_eq!(
+                read_media(&file, MediaKind::Cartridge, "--cart").expect("a bare image"),
+                [0x12, 0x34]
+            );
+            let zip = root.join("not-really.zip");
+            std::fs::write(&zip, [0x12, 0x34]).expect("authored file");
+            let err = read_media(&zip, MediaKind::Cartridge, "--cart").expect_err("not a zip");
+            assert!(err.to_string().contains("--cart"), "{err}");
             assert!(
                 read_rom(root, "test ROM").is_err(),
                 "a directory is not firmware"
