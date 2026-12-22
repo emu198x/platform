@@ -73,6 +73,13 @@ pub trait DebugTarget {
         }
     }
 
+    /// Write a 16-bit value at `addr` in the CPU's own byte order. The default
+    /// is little-endian (Z80, 6502, SM83); a machine with a big-endian CPU
+    /// (68000, 6809) overrides it.
+    fn poke_word(&mut self, addr: u32, value: u16) {
+        self.poke_bytes(addr, &value.to_le_bytes());
+    }
+
     /// CPU register snapshot as JSON. The layout is CPU-specific (Z80 vs
     /// 6502 vs …), so each machine returns its own object.
     fn cpu_state(&self) -> Value;
@@ -183,6 +190,10 @@ pub trait DebugPrimitives {
             self.dbg_poke(address, *value);
         }
     }
+    /// See [`DebugTarget::poke_word`].
+    fn dbg_poke_word(&mut self, addr: u32, value: u16) {
+        self.dbg_poke_bytes(addr, &value.to_le_bytes());
+    }
     /// See [`DebugTarget::cpu_state`].
     fn dbg_cpu_state(&self) -> Value;
     /// See [`DebugTarget::instruction_boundary_count`].
@@ -223,6 +234,9 @@ impl<T: DebugPrimitives> DebugTarget for T {
     }
     fn poke_bytes(&mut self, addr: u32, bytes: &[u8]) {
         self.dbg_poke_bytes(addr, bytes);
+    }
+    fn poke_word(&mut self, addr: u32, value: u16) {
+        self.dbg_poke_word(addr, value);
     }
     fn cpu_state(&self) -> Value {
         self.dbg_cpu_state()
@@ -569,6 +583,9 @@ macro_rules! impl_6809_debug_primitives {
                 }
                 self.update_rgba_framebuffer();
             }
+            fn dbg_poke_word(&mut self, addr: u32, value: u16) {
+                $crate::DebugPrimitives::dbg_poke_bytes(self, addr, &value.to_be_bytes());
+            }
             fn dbg_cpu_state(&self) -> ::serde_json::Value {
                 let ::core::option::Option::Some(m) = $get(&self.machine) else {
                     return ::serde_json::json!({});
@@ -702,4 +719,69 @@ macro_rules! impl_sm83_debug_primitives {
             // I/O tracing is unsupported — the Game Boy is memory-mapped.
         }
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DebugPrimitives, DebugTarget};
+    use crate::MachineTime;
+
+    /// The least a runtime needs for the debug macros: registers and RAM.
+    #[derive(Default)]
+    struct Regs {
+        a: u8,
+        b: u8,
+        dp: u8,
+        cc: u8,
+        x: u16,
+        y: u16,
+        u: u16,
+        s: u16,
+        pc: u16,
+    }
+    #[derive(Default)]
+    struct Cpu {
+        regs: Regs,
+    }
+    struct Board {
+        cpu: Cpu,
+        ram: [u8; 16],
+    }
+    impl Board {
+        fn cpu(&self) -> &Cpu {
+            &self.cpu
+        }
+        fn peek(&self, addr: u16) -> u8 {
+            self.ram[usize::from(addr)]
+        }
+        fn poke(&mut self, addr: u16, value: u8) {
+            self.ram[usize::from(addr)] = value;
+        }
+        fn step_instruction(&mut self) -> u64 {
+            0
+        }
+    }
+    struct Runtime6809 {
+        machine: Board,
+        time: MachineTime,
+    }
+    impl Runtime6809 {
+        fn update_rgba_framebuffer(&mut self) {}
+    }
+    crate::impl_6809_debug_primitives!(Runtime6809, direct);
+
+    /// The 6809 keeps the high byte of a word at the lower address.
+    #[test]
+    fn poke_word_is_big_endian_on_a_6809() {
+        let mut runtime = Runtime6809 {
+            machine: Board {
+                cpu: Cpu::default(),
+                ram: [0; 16],
+            },
+            time: MachineTime::default(),
+        };
+        runtime.poke_word(4, 0x1234);
+        assert_eq!((runtime.peek(4), runtime.peek(5)), (0x12, 0x34));
+        assert_eq!(runtime.dbg_pc(), 0);
+    }
 }
