@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.44.13](https://github.com/emu198x/platform/compare/emu198x-shell-v0.44.12...emu198x-shell-v0.44.13) - 2026-12-22
+
+### Added
+
+- *(shell)* open zipped cartridges for every machine that takes one
+
 ## [0.44.12](https://github.com/emu198x/platform/compare/emu198x-shell-v0.44.11...emu198x-shell-v0.44.12) - 2026-12-21
 
 ### Fixed
