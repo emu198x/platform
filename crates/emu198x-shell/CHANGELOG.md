@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.44.15](https://github.com/emu198x/platform/compare/emu198x-shell-v0.44.14...emu198x-shell-v0.44.15) - 2026-12-22
+
+### Fixed
+
+- *(shell)* poke words in the CPU's own byte order
+
 ## [0.44.14](https://github.com/emu198x/platform/compare/emu198x-shell-v0.44.13...emu198x-shell-v0.44.14) - 2026-12-22
 
 ### Fixed

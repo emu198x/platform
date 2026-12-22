@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.48.7](https://github.com/emu198x/platform/compare/emu198x-native-video-v0.48.6...emu198x-native-video-v0.48.7) - 2026-12-22
+
+### Dependencies
+
+- updated the following local packages: emu198x-shell
+
 ## [0.48.6](https://github.com/emu198x/platform/compare/emu198x-native-video-v0.48.5...emu198x-native-video-v0.48.6) - 2026-12-22
 
 ### Dependencies
