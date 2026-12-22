@@ -18,7 +18,7 @@ repository = "https://github.com/emu198x/platform"
 bytemuck = { version = "1.23", features = ["derive"] }
 cpal = "0.18"
 embed-resource = "3.0"
-emu198x-shell = { path = "crates/emu198x-shell", version = "0.44.15" }
+emu198x-shell = { path = "crates/emu198x-shell", version = "0.44.16" }
 gilrs = "0.11"
 gtk4 = { version = "0.11", features = ["v4_6"] }
 muda = { version = "=0.22.2", default-features = false }
