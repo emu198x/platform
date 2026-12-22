@@ -561,13 +561,14 @@ where
     );
     common(
         "memory_read",
-        "Read `len` bytes from the CPU bus at `addr` (no side effects).",
+        "Read `len` bytes from the CPU bus at `addr` (no side effects). \
+         Over 65536 is an error, never a short reply.",
         json!({
             "type": "object",
             "required": ["addr"],
             "properties": {
                 "addr": { "type": "integer", "description": "Start address." },
-                "len":  { "type": "integer", "minimum": 1, "maximum": 256, "default": 16 }
+                "len":  { "type": "integer", "minimum": 1, "maximum": crate::script::MEMORY_READ_MAX, "default": 16 }
             }
         }),
     );

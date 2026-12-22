@@ -639,7 +639,8 @@ pub enum ScriptStep {
     MemoryRead {
         /// Start address (CPU-visible, low byte first).
         addr: u32,
-        /// Number of bytes to read. Implementations may cap at 256.
+        /// Number of bytes to read, 16 by default and at most 65,536. A longer
+        /// request is an error, so a reply always holds every byte asked for.
         ///
         /// Optional, defaulting to 16. The MCP schema has always advertised
         /// `"default": 16` and listed only `addr` as required, but the field
@@ -1227,8 +1228,9 @@ impl HeadlessScript {
     }
 }
 
-/// Maximum bytes returned by a single `memory_read` step.
-const MEMORY_READ_MAX: u32 = 256;
+/// Maximum bytes a single `memory_read` step returns: 64 KiB, the whole
+/// address space of an 8-bit CPU.
+pub(crate) const MEMORY_READ_MAX: u32 = 0x1_0000;
 /// Maximum instructions a single `step` step will execute.
 const STEP_MAX: u32 = 100_000;
 /// Maximum instructions a single `disasm` step will decode.
@@ -2167,14 +2169,22 @@ impl ScriptStep {
                         step: "memory_read",
                     });
                 };
+                if *len > MEMORY_READ_MAX {
+                    return Err(ScriptError::InvalidStep {
+                        step: "memory_read",
+                        reason: format!(
+                            "len {len} is over the limit of {MEMORY_READ_MAX} bytes; \
+                             split it into several reads"
+                        ),
+                    });
+                }
                 let base = *addr;
-                let capped = (*len).min(MEMORY_READ_MAX);
-                let bytes = (0..capped)
+                let bytes = (0..*len)
                     .map(|i| target.peek(base.wrapping_add(i)))
                     .collect();
                 Ok(Some(ScriptObservation::MemoryRead {
                     addr: base,
-                    len: capped,
+                    len: *len,
                     bytes,
                 }))
             }
@@ -3002,21 +3012,37 @@ mod tests {
     }
 
     #[test]
-    fn memory_read_step_caps_length_at_256() {
-        let mut session = HeadlessSession::new(DummyMachine::new(), 1);
-        let obs = ScriptStep::MemoryRead {
-            addr: 0x0000,
-            len: 1000,
+    fn memory_read_returns_every_byte_up_to_the_limit() {
+        let mut machine = DummyMachine::new();
+        for (address, byte) in machine.ram.iter_mut().enumerate() {
+            *byte = (address ^ (address >> 8)) as u8;
         }
-        .execute_collect(&mut session)
-        .expect("memory_read should execute")
-        .expect("memory_read should emit an observation");
-        match obs {
-            ScriptObservation::MemoryRead { len, bytes, .. } => {
-                assert_eq!(len, 256);
-                assert_eq!(bytes.len(), 256);
+        let expected = machine.ram.clone();
+        let mut session = HeadlessSession::new(machine, 1);
+        // Either side of the old 256-byte cap, then the whole address space.
+        for wanted in [255, 256, 257, 20 * 1024, MEMORY_READ_MAX] {
+            let step = ScriptStep::MemoryRead {
+                addr: 0,
+                len: wanted,
+            };
+            match step.execute_collect(&mut session) {
+                Ok(Some(ScriptObservation::MemoryRead { len, bytes, .. })) => {
+                    assert_eq!(len, wanted);
+                    assert_eq!(bytes, expected[..wanted as usize]);
+                }
+                other => panic!("expected a MemoryRead observation, got {other:?}"),
             }
-            other => panic!("expected a MemoryRead observation, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn memory_read_over_the_limit_is_an_error() {
+        let mut session = HeadlessSession::new(DummyMachine::new(), 1);
+        for len in [MEMORY_READ_MAX + 1, u32::MAX] {
+            let error = ScriptStep::MemoryRead { addr: 0, len }
+                .execute_collect(&mut session)
+                .expect_err("an oversized read must not succeed with fewer bytes");
+            assert!(error.to_string().contains("65536"), "{error}");
         }
     }
 
