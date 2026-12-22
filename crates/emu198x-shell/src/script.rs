@@ -15,6 +15,7 @@ use crate::machine::{MachineCore, ResetKind};
 use crate::media::{MediaImage, MediaKind, MediaSet};
 use crate::query::{QueryError, QueryPathsResult, QueryResult, SessionQueryProvider};
 use crate::session::{HeadlessSession, SessionError};
+use crate::stop_condition::{StopCondition, run_to};
 use crate::watch::{WatchAyRecord, WatchMemoryRecord, WatchMemorySource};
 
 /// One user-facing script media kind with stable JSON spellings.
@@ -428,6 +429,14 @@ pub enum ScriptStep {
         /// Optional instruction budget. `None` uses the default cap.
         #[serde(default)]
         max_steps: Option<u64>,
+        /// What must hold for an arrival to count. `None` counts them all.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        when: Option<StopCondition>,
+        /// Arrivals to pass before stopping: 4 stops on the fifth. With
+        /// `when`, only arrivals where it holds are counted. Starting on the
+        /// address counts as one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        skip: Option<u64>,
     },
     /// Attach a Debug198x sidecar to the session.
     ///
@@ -481,6 +490,14 @@ pub enum ScriptStep {
         /// Optional instruction budget. `None` uses the default cap.
         #[serde(default)]
         max_steps: Option<u64>,
+        /// What must hold for an arrival to count. `None` counts them all.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        when: Option<StopCondition>,
+        /// Arrivals to pass before stopping: 4 stops on the fifth. With
+        /// `when`, only arrivals where it holds are counted. Starting on the
+        /// address counts as one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        skip: Option<u64>,
     },
     /// Run the CPU until any watched byte changes value.
     ///
@@ -1006,6 +1023,9 @@ pub enum ScriptObservation {
         ticks: u64,
         /// Number of instructions executed.
         steps: u64,
+        /// Arrivals counted, the last one included. Zero with `reached` false
+        /// means the address was never reached with the condition holding.
+        arrivals: u64,
     },
     /// Result of `load_debug_info`.
     DebugInfoLoaded {
@@ -1062,6 +1082,9 @@ pub enum ScriptObservation {
         ticks: u64,
         /// Number of instructions executed.
         steps: u64,
+        /// Arrivals counted, the last one included. Zero with `reached` false
+        /// means the address was never reached with the condition holding.
+        arrivals: u64,
     },
     /// Result of `run_until_mem_change` — watches a list of addresses.
     RunUntilMemChange {
@@ -1611,38 +1634,38 @@ impl ScriptStep {
                     next,
                 }))
             }
-            Self::RunUntilPc { addr, max_steps } => {
-                let budget = max_steps.unwrap_or(RUN_UNTIL_MAX_STEPS);
-                let target_pc = *addr;
+            Self::RunUntilPc {
+                addr,
+                max_steps,
+                when,
+                skip,
+            } => {
                 let Some(target) = session.machine_mut().debug_target_mut() else {
                     return Err(ScriptError::SystemSpecificStep {
                         step: "run_until_pc",
                     });
                 };
-                let mut ticks = 0u64;
-                let mut steps = 0u64;
-                let mut reached = false;
-                while steps < budget {
-                    if target.pc() == target_pc {
-                        reached = true;
-                        break;
-                    }
-                    let (step_ticks, instruction_completed) = step_debug_target(target);
-                    ticks += step_ticks;
-                    if !instruction_completed {
-                        break;
-                    }
-                    steps += 1;
-                }
-                reached |= target.pc() == target_pc;
+                let run = run_to(
+                    target,
+                    std::slice::from_ref(addr),
+                    when.as_ref(),
+                    skip.unwrap_or(0),
+                    max_steps.unwrap_or(RUN_UNTIL_MAX_STEPS),
+                    step_debug_target,
+                );
                 // Derived state was left behind while stepping; bring it
                 // back before anything can read it (#915).
                 target.resync();
+                let run = run.map_err(|reason| ScriptError::InvalidStep {
+                    step: "run_until_pc",
+                    reason,
+                })?;
                 Ok(Some(ScriptObservation::RunUntilPc {
-                    reached,
+                    reached: run.reached,
                     pc: target.pc(),
-                    ticks,
-                    steps,
+                    ticks: run.ticks,
+                    steps: run.steps,
+                    arrivals: run.arrivals,
                 }))
             }
             Self::LoadDebugInfo {
@@ -1749,37 +1772,38 @@ impl ScriptStep {
                     steps,
                 }))
             }
-            Self::RunUntilAnyPc { targets, max_steps } => {
-                let budget = max_steps.unwrap_or(RUN_UNTIL_MAX_STEPS);
+            Self::RunUntilAnyPc {
+                targets,
+                max_steps,
+                when,
+                skip,
+            } => {
                 let Some(target) = session.machine_mut().debug_target_mut() else {
                     return Err(ScriptError::SystemSpecificStep {
                         step: "run_until_any_pc",
                     });
                 };
-                let mut ticks = 0u64;
-                let mut steps = 0u64;
-                let mut reached = false;
-                while steps < budget {
-                    if targets.contains(&target.pc()) {
-                        reached = true;
-                        break;
-                    }
-                    let (step_ticks, instruction_completed) = step_debug_target(target);
-                    ticks += step_ticks;
-                    if !instruction_completed {
-                        break;
-                    }
-                    steps += 1;
-                }
-                reached |= targets.contains(&target.pc());
+                let run = run_to(
+                    target,
+                    targets,
+                    when.as_ref(),
+                    skip.unwrap_or(0),
+                    max_steps.unwrap_or(RUN_UNTIL_MAX_STEPS),
+                    step_debug_target,
+                );
                 // Derived state was left behind while stepping; bring it
                 // back before anything can read it (#915).
                 target.resync();
+                let run = run.map_err(|reason| ScriptError::InvalidStep {
+                    step: "run_until_any_pc",
+                    reason,
+                })?;
                 Ok(Some(ScriptObservation::RunUntilAnyPc {
-                    reached,
+                    reached: run.reached,
                     pc: target.pc(),
-                    ticks,
-                    steps,
+                    ticks: run.ticks,
+                    steps: run.steps,
+                    arrivals: run.arrivals,
                 }))
             }
             Self::RunUntilMemChange { addrs, max_steps } => {
@@ -3120,6 +3144,8 @@ mod tests {
             ScriptStep::RunUntilPc {
                 addr: 0,
                 max_steps: Some(4),
+                when: None,
+                skip: None,
             },
         ) {
             ScriptObservation::RunUntilPc { reached, .. } => assert!(reached),
@@ -3132,6 +3158,8 @@ mod tests {
             ScriptStep::RunUntilAnyPc {
                 targets: vec![0x1234, 0],
                 max_steps: Some(4),
+                when: None,
+                skip: None,
             },
         ) {
             ScriptObservation::RunUntilAnyPc { reached, .. } => assert!(reached),
@@ -3211,6 +3239,8 @@ mod tests {
                 ScriptStep::RunUntilPc {
                     addr: 0xFFFF,
                     max_steps: Some(4),
+                    when: None,
+                    skip: None,
                 },
             ),
             (
@@ -3218,6 +3248,8 @@ mod tests {
                 ScriptStep::RunUntilAnyPc {
                     targets: vec![0xFFFF],
                     max_steps: Some(4),
+                    when: None,
+                    skip: None,
                 },
             ),
             (
@@ -3633,11 +3665,15 @@ mod tests {
             vec![
                 ScriptStep::RunUntilPc {
                     addr: 32782,
-                    max_steps: Some(37)
+                    max_steps: Some(37),
+                    when: None,
+                    skip: None,
                 },
                 ScriptStep::RunUntilPc {
                     addr: 32782,
-                    max_steps: None
+                    max_steps: None,
+                    when: None,
+                    skip: None,
                 },
                 ScriptStep::Step {
                     instructions: Some(16)
