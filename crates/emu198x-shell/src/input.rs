@@ -46,7 +46,7 @@ pub enum HostControl {
 pub enum HostAxis {
     /// Left stick horizontal axis.
     LeftStickX,
-    /// Left stick vertical axis.
+    /// Left stick vertical axis, negative up and positive down.
     LeftStickY,
 }
 
@@ -215,10 +215,11 @@ impl NativeGamepadInput {
                         output.push(input);
                     }
                 }
-                EventType::AxisChanged(axis, value, _)
-                    if !emit_analogue_axis(axis, value, axis_map, output) =>
-                {
-                    self.update_axis(event.id, axis, value, button_map, output);
+                EventType::AxisChanged(axis, value, _) => {
+                    let value = downward_axis_value(axis, value);
+                    if !emit_analogue_axis(axis, value, axis_map, output) {
+                        self.update_axis(event.id, axis, value, button_map, output);
+                    }
                 }
                 _ => {}
             }
@@ -299,6 +300,15 @@ fn map_gamepad_button(button: Button) -> Option<HostControl> {
         Button::DPadRight => HostControl::Right,
         _ => return None,
     })
+}
+
+/// Turns a stick's vertical axis the way emulated machines count it, positive
+/// down. gilrs reports positive up on every platform.
+fn downward_axis_value(axis: Axis, value: f32) -> f32 {
+    match axis {
+        Axis::LeftStickY => -value,
+        _ => value,
+    }
 }
 
 fn map_gamepad_axis(axis: Axis) -> Option<(HostControl, HostControl)> {
@@ -613,6 +623,14 @@ mod tests {
             map_gamepad_axis(Axis::LeftStickY),
             Some((HostControl::Up, HostControl::Down))
         );
+    }
+
+    #[test]
+    fn pushing_the_stick_up_is_negative() {
+        // gilrs reports up as 1.0; the pair's negative control is Up.
+        assert_eq!(downward_axis_value(Axis::LeftStickY, 1.0), -1.0);
+        assert_eq!(downward_axis_value(Axis::LeftStickY, -1.0), 1.0);
+        assert_eq!(downward_axis_value(Axis::LeftStickX, 1.0), 1.0);
     }
 
     #[test]
