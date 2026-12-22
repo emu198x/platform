@@ -2189,15 +2189,10 @@ impl ScriptStep {
                 }))
             }
             Self::PokeWord { addr, value } => {
-                // Little-endian (Z80 / 6502). Big-endian CPUs (the 68000)
-                // keep a bespoke poke_word override; this generic path serves
-                // the little-endian fleet.
                 let Some(target) = session.machine_mut().debug_target_mut() else {
                     return Err(ScriptError::SystemSpecificStep { step: "poke_word" });
                 };
-                let [lo, hi] = value.to_le_bytes();
-                target.poke(*addr, lo);
-                target.poke(addr.wrapping_add(1), hi);
+                target.poke_word(*addr, *value);
                 Ok(Some(ScriptObservation::PokeWord {
                     addr: *addr,
                     value: *value,
@@ -2452,6 +2447,7 @@ mod tests {
         instruction_starts: u64,
         step_completes: bool,
         step_ticks: u64,
+        big_endian: bool,
     }
 
     impl DummyMachine {
@@ -2489,6 +2485,7 @@ mod tests {
                 instruction_starts: 0,
                 step_completes: true,
                 step_ticks: 0,
+                big_endian: false,
             }
         }
     }
@@ -2524,6 +2521,14 @@ mod tests {
                     source: None,
                 });
             }
+        }
+        fn dbg_poke_word(&mut self, addr: u32, value: u16) {
+            let bytes = if self.big_endian {
+                value.to_be_bytes()
+            } else {
+                value.to_le_bytes()
+            };
+            self.dbg_poke_bytes(addr, &bytes);
         }
         fn dbg_cpu_state(&self) -> serde_json::Value {
             json!({"instruction_starts": self.instruction_starts})
@@ -3012,6 +3017,22 @@ mod tests {
                 assert_eq!(bytes.len(), 256);
             }
             other => panic!("expected a MemoryRead observation, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn poke_word_step_uses_the_machines_byte_order() {
+        for (big_endian, expected) in [(false, [0x34, 0x12]), (true, [0x12, 0x34])] {
+            let mut machine = DummyMachine::new();
+            machine.big_endian = big_endian;
+            let mut session = HeadlessSession::new(machine, 1_000);
+            ScriptStep::PokeWord {
+                addr: 0x4000,
+                value: 0x1234,
+            }
+            .execute(&mut session)
+            .expect("poke_word runs");
+            assert_eq!(session.machine().ram[0x4000..0x4002], expected);
         }
     }
 

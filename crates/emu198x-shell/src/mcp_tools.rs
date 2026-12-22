@@ -585,7 +585,7 @@ where
     );
     common(
         "poke_word",
-        "Write a 16-bit little-endian value at `addr` (big-endian CPUs override).",
+        "Write a 16-bit value at `addr` in the CPU's byte order.",
         json!({
             "type": "object",
             "required": ["addr", "value"],
