@@ -551,6 +551,17 @@ pub trait FamilyRuntime: MachineCore + Sized {
     /// The images `model` boots, by id, and their conventional file names.
     fn firmware_sources(model: Self::Model) -> Vec<crate::variants::FirmwareSource>;
 
+    /// The published dumps of those images, so that a chip is recognised under
+    /// any file name and an unknown image is reported. An id left out is found
+    /// by name only.
+    ///
+    /// Take each SHA-1 from a published set, such as MAME's or TOSEC's, not
+    /// from a file to hand. List every size `from_firmware` accepts for the
+    /// id: an image of any other size is refused.
+    fn known_firmware(_model: Self::Model) -> &'static [crate::KnownFirmware] {
+        &[]
+    }
+
     /// Build the variant identified by `model` from already-loaded ROMs.
     ///
     /// # Errors

@@ -16,14 +16,21 @@
 //! family-specific environment variable naming an alternative directory.
 //! A caller can pin any single ROM by its firmware id, or point at a
 //! different directory, through [`FirmwareOverrides`].
+//!
+//! A family that also lists its [known dumps](crate::KnownFirmware) has them
+//! recognised by size and SHA-1. A file at the expected name wins. If there is
+//! none, any file in the ROM directory that holds a known dump will do, loose
+//! or zipped. An image that matches no known dump is used and reported, so
+//! patched and homebrew ROMs still work; one of the wrong size is refused.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
 use crate::asset::read_firmware_asset;
 use crate::firmware::{FirmwareImage, FirmwareSet};
+use crate::known_firmware::{KnownFirmware, Pool, dump_sizes, match_pieces};
 use crate::loaders::LoaderError;
 use crate::machine::FamilyRuntime;
 use crate::query::SessionQueryProvider;
@@ -236,7 +243,7 @@ pub enum FirmwareResolveError {
         /// The value as given.
         spec: String,
     },
-    /// Reading an image failed.
+    /// Reading an image failed, or it is not a size its machine takes.
     #[error("failed to read ROM {path}: {reason}")]
     Read {
         /// The path that was read.
@@ -267,7 +274,87 @@ pub fn model_from_id<M: FamilyRuntime>(id: &str) -> Result<M::Model, FirmwareRes
     })
 }
 
-/// The path of every image `model` boots, pins applied.
+/// What a variant needs and where to look for it, before any file is read.
+struct Lookup {
+    machine: &'static str,
+    sources: Vec<FirmwareSource>,
+    pins: BTreeMap<String, PathBuf>,
+    dir: Option<PathBuf>,
+}
+
+impl Lookup {
+    fn new<M: FamilyRuntime>(
+        model: M::Model,
+        overrides: &FirmwareOverrides,
+    ) -> Result<Self, FirmwareResolveError> {
+        let machine = M::variant_id(model);
+        let sources = M::firmware_sources(model);
+        // Resolve file-level conventions once. Caller pins win over the
+        // environment, and both work without a conventional ROM directory.
+        let mut pins = BTreeMap::new();
+        for source in &sources {
+            if let Some(var) = source.env_var
+                && let Some(path) = std::env::var_os(var)
+            {
+                pins.insert(source.id.to_owned(), PathBuf::from(path));
+            }
+        }
+        pins.extend(overrides.by_id.clone());
+        if let Some(unknown) = overrides
+            .by_id
+            .keys()
+            .find(|id| !sources.iter().any(|source| source.id == id.as_str()))
+        {
+            return Err(FirmwareResolveError::UnknownRomId {
+                id: unknown.clone(),
+                machine: machine.to_owned(),
+                known: known_ids(&sources),
+            });
+        }
+
+        // A directory is only needed for a required image nothing pinned; an
+        // optional image with no directory to look in is simply absent, so a
+        // launch that names every required ROM by hand works without one.
+        let needs_dir = sources
+            .iter()
+            .any(|source| !source.optional && !pins.contains_key(source.id));
+        let dir = if needs_dir {
+            Some(rom_dir::<M>(overrides.dir.as_deref(), machine)?)
+        } else {
+            rom_dir::<M>(overrides.dir.as_deref(), machine).ok()
+        };
+        Ok(Lookup {
+            machine,
+            sources,
+            pins,
+            dir,
+        })
+    }
+
+    /// The first conventional name for `source` that is a file.
+    fn named(&self, source: &FirmwareSource) -> Option<PathBuf> {
+        let dir = self.dir.as_deref()?;
+        source
+            .candidates
+            .iter()
+            .map(|name| dir.join(name))
+            .find(|path| path.is_file())
+    }
+
+    fn missing(&self, source: &FirmwareSource, dir: &Path) -> FirmwareResolveError {
+        FirmwareResolveError::Missing {
+            id: source.id.to_owned(),
+            machine: self.machine.to_owned(),
+            dir: dir.display().to_string(),
+            tried: source.candidates.join(", "),
+        }
+    }
+}
+
+/// The path of every image `model` boots, pins applied, by file name alone.
+///
+/// Use [`load_firmware`] or [`build_variant`] to have the family's known dumps
+/// recognised as well: an image assembled from several chips has no one path.
 ///
 /// Optional images that are absent are left out. A variant whose every
 /// required image is pinned needs no ROM directory and no `HOME`, so the
@@ -282,46 +369,10 @@ pub fn resolve_firmware<M: FamilyRuntime>(
     model: M::Model,
     overrides: &FirmwareOverrides,
 ) -> Result<Vec<(&'static str, PathBuf)>, FirmwareResolveError> {
-    let machine = M::variant_id(model);
-    let sources = M::firmware_sources(model);
-    // Resolve file-level conventions once. Caller pins win over the
-    // environment, and both work without a conventional ROM directory.
-    let mut pins = BTreeMap::new();
-    for source in &sources {
-        if let Some(var) = source.env_var
-            && let Some(path) = std::env::var_os(var)
-        {
-            pins.insert(source.id.to_owned(), PathBuf::from(path));
-        }
-    }
-    pins.extend(overrides.by_id.clone());
-    if let Some(unknown) = overrides
-        .by_id
-        .keys()
-        .find(|id| !sources.iter().any(|source| source.id == id.as_str()))
-    {
-        return Err(FirmwareResolveError::UnknownRomId {
-            id: unknown.clone(),
-            machine: machine.to_owned(),
-            known: known_ids(&sources),
-        });
-    }
-
-    // A directory is only needed for a required image nothing pinned; an
-    // optional image with no directory to look in is simply absent, so a
-    // launch that names every required ROM by hand works without one.
-    let needs_dir = sources
-        .iter()
-        .any(|source| !source.optional && !pins.contains_key(source.id));
-    let dir = if needs_dir {
-        Some(rom_dir::<M>(overrides.dir.as_deref(), machine)?)
-    } else {
-        rom_dir::<M>(overrides.dir.as_deref(), machine).ok()
-    };
-
-    let mut resolved = Vec::with_capacity(sources.len());
-    for source in &sources {
-        if let Some(path) = pins.get(source.id) {
+    let lookup = Lookup::new::<M>(model, overrides)?;
+    let mut resolved = Vec::with_capacity(lookup.sources.len());
+    for source in &lookup.sources {
+        if let Some(path) = lookup.pins.get(source.id) {
             if !path.is_file() {
                 return Err(FirmwareResolveError::PinnedMissing {
                     path: path.display().to_string(),
@@ -330,27 +381,15 @@ pub fn resolve_firmware<M: FamilyRuntime>(
             resolved.push((source.id, path.clone()));
             continue;
         }
-        let Some(dir) = dir.as_deref() else {
+        let Some(dir) = lookup.dir.as_deref() else {
             // No directory and this image is not pinned: it is optional, or
-            // `needs_dir` would have insisted on one.
+            // `Lookup::new` would have insisted on one.
             continue;
         };
-        match source
-            .candidates
-            .iter()
-            .map(|name| dir.join(name))
-            .find(|path| path.is_file())
-        {
+        match lookup.named(source) {
             Some(path) => resolved.push((source.id, path)),
             None if source.optional => {}
-            None => {
-                return Err(FirmwareResolveError::Missing {
-                    id: source.id.to_owned(),
-                    machine: machine.to_owned(),
-                    dir: dir.display().to_string(),
-                    tried: source.candidates.join(", "),
-                });
-            }
+            None => return Err(lookup.missing(source, dir)),
         }
     }
     Ok(resolved)
@@ -398,27 +437,184 @@ fn rom_dir<M: FamilyRuntime>(
     })
 }
 
-/// Every image `model` boots, read into memory, pins applied.
+/// One firmware image as it was found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LoadedFirmware {
+    /// The firmware id.
+    pub id: &'static str,
+    /// The image, assembled if it came from parts of chips.
+    pub bytes: Vec<u8>,
+    /// The file it came from, `ZIP#MEMBER` inside a zip, joined with ` + `
+    /// when there were several.
+    pub origin: String,
+    /// The known dump it matched. `None` if it matched none, or if the family
+    /// lists none for this id.
+    pub known: Option<&'static KnownFirmware>,
+}
+
+/// Every image `model` boots, with where each came from and the known dump it
+/// matched, pins applied.
 ///
 /// # Errors
 ///
-/// As [`resolve_firmware`], plus [`FirmwareResolveError::Read`] when an
-/// image cannot be read.
+/// As [`resolve_firmware`], plus [`FirmwareResolveError::Read`] when an image
+/// cannot be read or is not a size its known dumps make.
+pub fn load_firmware<M: FamilyRuntime>(
+    model: M::Model,
+    overrides: &FirmwareOverrides,
+) -> Result<Vec<LoadedFirmware>, FirmwareResolveError> {
+    let lookup = Lookup::new::<M>(model, overrides)?;
+    let known = M::known_firmware(model);
+    // Filled the first time an image is not at its name.
+    let mut pool: Option<Pool> = None;
+    let mut loaded = Vec::with_capacity(lookup.sources.len());
+    for source in &lookup.sources {
+        let entries = || known.iter().filter(|entry| entry.id == source.id);
+        let pin = lookup.pins.get(source.id);
+        if let Some(path) = pin.cloned().or_else(|| lookup.named(source)) {
+            if pin.is_some() && !path_exists(&path) {
+                return Err(FirmwareResolveError::PinnedMissing {
+                    path: path.display().to_string(),
+                });
+            }
+            loaded.push(load_from(&path, source.id, lookup.machine, entries)?);
+            continue;
+        }
+        let Some(dir) = lookup.dir.as_deref() else {
+            continue;
+        };
+        let pool = pool.get_or_insert_with(|| known_files(dir, &lookup.sources, known));
+        match pool.assemble(entries()) {
+            Some((entry, found)) => loaded.push(LoadedFirmware {
+                id: source.id,
+                bytes: found.bytes,
+                origin: found.origin,
+                known: Some(entry),
+            }),
+            None if source.optional => {}
+            None => return Err(lookup.missing(source, dir)),
+        }
+    }
+    let images: Vec<_> = loaded
+        .iter()
+        .map(|image| (image.id, &image.bytes[..]))
+        .collect();
+    for entry in match_pieces(known, &images) {
+        if let Some(image) = loaded.iter_mut().find(|image| image.id == entry.id) {
+            image.known.get_or_insert(entry);
+        }
+    }
+    Ok(loaded)
+}
+
+/// Whether `path`, or the zip in `ZIP#MEMBER`, is a file.
+fn path_exists(path: &Path) -> bool {
+    path.is_file()
+        || path
+            .to_str()
+            .and_then(|path| path.rsplit_once('#'))
+            .is_some_and(|(zip, _)| Path::new(zip).is_file())
+}
+
+/// Reads the image for `id` from the one file named for it.
+fn load_from<I: Iterator<Item = &'static KnownFirmware>>(
+    path: &Path,
+    id: &'static str,
+    machine: &str,
+    entries: impl Fn() -> I,
+) -> Result<LoadedFirmware, FirmwareResolveError> {
+    let mut pool = Pool::default();
+    pool.add(path, &dump_sizes(entries()));
+    if let Some((entry, found)) = pool.assemble(entries()) {
+        return Ok(LoadedFirmware {
+            id,
+            bytes: found.bytes,
+            origin: found.origin,
+            known: Some(entry),
+        });
+    }
+    let bytes = read_firmware_asset(path)
+        .map_err(|err| FirmwareResolveError::Read {
+            path: path.display().to_string(),
+            reason: err.to_string(),
+        })?
+        .bytes;
+    let sizes: BTreeSet<usize> = entries().map(KnownFirmware::image_size).collect();
+    if !sizes.is_empty() && !sizes.contains(&bytes.len()) {
+        let sizes: Vec<String> = sizes.iter().map(usize::to_string).collect();
+        return Err(FirmwareResolveError::Read {
+            path: path.display().to_string(),
+            reason: format!(
+                "it is {} bytes; the `{id}` ROM for {machine} is {}",
+                bytes.len(),
+                sizes.join(" or ")
+            ),
+        });
+    }
+    let known = entries().find(|entry| entry.matches(&bytes));
+    Ok(LoadedFirmware {
+        id,
+        bytes,
+        origin: path.display().to_string(),
+        known,
+    })
+}
+
+/// The files that could hold a known dump: those in the ROM directory and in
+/// each sub-directory its conventional names use. `dir` may be a zip itself.
+fn known_files(dir: &Path, sources: &[FirmwareSource], known: &[KnownFirmware]) -> Pool {
+    let mut pool = Pool::default();
+    let sizes = dump_sizes(known);
+    if sizes.is_empty() {
+        return pool;
+    }
+    if dir.is_file() {
+        pool.add(dir, &sizes);
+        return pool;
+    }
+    let mut dirs = vec![dir.to_path_buf()];
+    for name in sources.iter().flat_map(|source| source.candidates) {
+        if let Some(parent) = dir.join(name).parent()
+            && !dirs.iter().any(|dir| dir == parent)
+        {
+            dirs.push(parent.to_path_buf());
+        }
+    }
+    for dir in dirs {
+        pool.add_dir(&dir, &sizes);
+    }
+    pool
+}
+
+/// Every image `model` boots, read into memory, pins applied.
+///
+/// An image that matches none of the family's known dumps is used, and named
+/// on standard error.
+///
+/// # Errors
+///
+/// As [`load_firmware`].
 pub fn read_firmware<M: FamilyRuntime>(
     model: M::Model,
     overrides: &FirmwareOverrides,
 ) -> Result<Vec<(&'static str, Vec<u8>)>, FirmwareResolveError> {
-    resolve_firmware::<M>(model, overrides)?
+    let known = M::known_firmware(model);
+    let loaded = load_firmware::<M>(model, overrides)?;
+    for image in &loaded {
+        if image.known.is_none() && known.iter().any(|entry| entry.id == image.id) {
+            eprintln!(
+                "{}: {} matches no known dump of the `{}` ROM; using it as it is",
+                M::variant_id(model),
+                image.origin,
+                image.id
+            );
+        }
+    }
+    Ok(loaded
         .into_iter()
-        .map(|(id, path)| {
-            read_firmware_asset(&path)
-                .map(|loaded| (id, loaded.bytes))
-                .map_err(|err| FirmwareResolveError::Read {
-                    path: path.display().to_string(),
-                    reason: err.to_string(),
-                })
-        })
-        .collect()
+        .map(|image| (image.id, image.bytes))
+        .collect())
 }
 
 /// Build `model` from its conventional firmware, pins applied.
@@ -564,6 +760,7 @@ mod tests {
     use crate::capability::CapabilitySet;
     use crate::error::MachineError;
     use crate::host::HostIo;
+    use crate::known_firmware::DumpPart;
     use crate::machine::{
         Family, MachineCore, MachineId, MachineProfile, ProfileId, Region, ResetKind, RunResult,
         StopReason,
@@ -583,7 +780,28 @@ mod tests {
     enum FamModel {
         One,
         Two,
+        /// Has known dumps.
+        Chips,
     }
+
+    const CHIP_A: &[u8] = b"AAAAaaaa";
+    const CHIP_B: &[u8] = b"BBBB";
+    const CHIP_C: &[u8] = b"CCCCC";
+    const DUMP_A: DumpPart =
+        DumpPart::whole("a.ic1", 8, "6f500facae13b9dc31f54c6beca9ec33e7b451ac");
+    const DUMP_B: DumpPart =
+        DumpPart::whole("b.ic2", 4, "4c55e5e5fc2235cc8c201e69a345f7fab3fb46fa");
+    const DUMP_C: DumpPart =
+        DumpPart::whole("c.ic3", 5, "d8bfc2ccb9ee3a51864cebd40dc0ea2cffa528b9");
+    /// `low` and `high` are halves of one chip, `joined` is two chips, and
+    /// `plain` is one chip or another.
+    const CHIPS: &[KnownFirmware] = &[
+        KnownFirmware::new("low", &[DUMP_A.slice(0, 4)]),
+        KnownFirmware::new("high", &[DUMP_A.slice(4, 4)]),
+        KnownFirmware::new("joined", &[DUMP_B, DUMP_C]),
+        KnownFirmware::new("plain", &[DUMP_B]),
+        KnownFirmware::new("plain", &[DUMP_C]),
+    ];
 
     fn profile(model: FamModel) -> MachineProfile {
         MachineProfile {
@@ -658,15 +876,17 @@ mod tests {
             match self.model {
                 FamModel::One => 1_000,
                 FamModel::Two => 2_000,
+                FamModel::Chips => 3_000,
             }
         }
         fn variant_ids() -> &'static [&'static str] {
-            &["one", "two"]
+            &["one", "two", "chips"]
         }
         fn model_from_id(id: &str) -> Option<FamModel> {
             match id {
                 "one" => Some(FamModel::One),
                 "two" => Some(FamModel::Two),
+                "chips" => Some(FamModel::Chips),
                 _ => None,
             }
         }
@@ -674,6 +894,7 @@ mod tests {
             match model {
                 FamModel::One => "one",
                 FamModel::Two => "two",
+                FamModel::Chips => "chips",
             }
         }
         fn profile_for(model: FamModel) -> MachineProfile {
@@ -693,6 +914,18 @@ mod tests {
                     FirmwareSource::required("rom-1", &["a/1.rom", "a/one.rom"]),
                     FirmwareSource::optional("extra", &["extra.rom"]),
                 ],
+                FamModel::Chips => vec![
+                    FirmwareSource::required("low", &["set/low.rom"]),
+                    FirmwareSource::required("high", &["set/high.rom"]),
+                    FirmwareSource::required("joined", &["set/joined.rom"]),
+                    FirmwareSource::optional("plain", &["set/plain.rom"]),
+                ],
+            }
+        }
+        fn known_firmware(model: FamModel) -> &'static [KnownFirmware] {
+            match model {
+                FamModel::Chips => CHIPS,
+                FamModel::One | FamModel::Two => &[],
             }
         }
     }
@@ -952,6 +1185,134 @@ mod tests {
         assert!(matches!(err, LoaderError::Failed(_)), "{err}");
         let err = Fam::set_machine(&mut session, "three").expect_err("unknown id");
         assert!(err.to_string().contains("one, two"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A ROM directory holding these files with these contents.
+    fn rom_dir_of(files: &[(&str, &[u8])]) -> PathBuf {
+        let names: Vec<_> = files.iter().map(|(name, _)| *name).collect();
+        let dir = rom_dir(&names);
+        for (name, bytes) in files {
+            std::fs::write(dir.join(name), bytes).expect("write");
+        }
+        dir
+    }
+
+    fn zip_of(members: &[(&str, &[u8])]) -> Vec<u8> {
+        use std::io::Write;
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, bytes) in members {
+            zip.start_file(*name, zip::write::SimpleFileOptions::default())
+                .expect("member");
+            zip.write_all(bytes).expect("member bytes");
+        }
+        zip.finish().expect("zip").into_inner()
+    }
+
+    fn image<'a>(loaded: &'a [LoadedFirmware], id: &str) -> &'a LoadedFirmware {
+        loaded.iter().find(|image| image.id == id).expect("loaded")
+    }
+
+    fn assert_chips(loaded: &[LoadedFirmware]) {
+        assert_eq!(image(loaded, "low").bytes, b"AAAA");
+        assert_eq!(image(loaded, "high").bytes, b"aaaa");
+        assert_eq!(image(loaded, "joined").bytes, b"BBBBCCCCC");
+        assert!(loaded.iter().all(|image| image.known.is_some()));
+    }
+
+    #[test]
+    fn chips_are_recognised_under_any_name_and_cut_or_joined() {
+        // One in the ROM directory itself, two where the names would be.
+        let dir = rom_dir_of(&[
+            ("whatever.bin", CHIP_A),
+            ("set/x", CHIP_B),
+            ("set/y.ic3", CHIP_C),
+            ("set/unrelated.rom", b"ABCD"),
+        ]);
+        let loaded = load_firmware::<Fam>(FamModel::Chips, &in_dir(&dir)).expect("recognised");
+        assert_chips(&loaded);
+        let joined = image(&loaded, "joined");
+        assert!(joined.origin.contains("x + ") && joined.origin.ends_with("y.ic3"));
+        assert_eq!(joined.known.expect("known").chips(), "b.ic2 + c.ic3");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_set_zip_will_do_as_a_file_in_the_directory_or_as_the_directory() {
+        let set = zip_of(&[("a.ic1", CHIP_A), ("sub/b.ic2", CHIP_B), ("c.ic3", CHIP_C)]);
+        let dir = rom_dir_of(&[("machine.zip", &set), ("broken.zip", b"PK")]);
+        for place in [dir.clone(), dir.join("machine.zip")] {
+            let loaded = load_firmware::<Fam>(FamModel::Chips, &in_dir(&place)).expect("found");
+            assert_chips(&loaded);
+            assert!(image(&loaded, "low").origin.ends_with("machine.zip#a.ic1"));
+        }
+        let mut pinned = FirmwareOverrides::none();
+        for id in ["low", "high", "joined"] {
+            pinned.pin(id, dir.join("machine.zip"));
+        }
+        assert_chips(&load_firmware::<Fam>(FamModel::Chips, &pinned).expect("pinned"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_expected_name_wins_and_an_unknown_image_is_used_but_reported() {
+        let dir = rom_dir_of(&[
+            ("a", CHIP_A),
+            ("b", CHIP_B),
+            ("c", CHIP_C),
+            ("set/low.rom", b"mine"),
+            ("set/plain.rom", CHIP_C),
+        ]);
+        let loaded = load_firmware::<Fam>(FamModel::Chips, &in_dir(&dir)).expect("loads");
+        assert_eq!(image(&loaded, "low").bytes, b"mine");
+        assert_eq!(image(&loaded, "low").known, None);
+        assert_eq!(image(&loaded, "high").bytes, b"aaaa");
+        // Both `b` and `c` are known for `plain`; the named file decides.
+        assert_eq!(image(&loaded, "plain").bytes, CHIP_C);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn images_already_cut_or_joined_are_recognised() {
+        let files: &[(&str, &[u8])] = &[
+            ("set/low.rom", b"AAAA"),
+            ("set/high.rom", b"aaaa"),
+            ("set/joined.rom", b"BBBBCCCCC"),
+        ];
+        let dir = rom_dir_of(files);
+        assert_chips(&load_firmware::<Fam>(FamModel::Chips, &in_dir(&dir)).expect("loads"));
+
+        // One changed piece leaves neither half of its chip known.
+        std::fs::write(dir.join("set/high.rom"), b"aaax").expect("write");
+        let loaded = load_firmware::<Fam>(FamModel::Chips, &in_dir(&dir)).expect("loads");
+        assert_eq!(image(&loaded, "low").known, None);
+        assert_eq!(image(&loaded, "high").known, None);
+        assert!(image(&loaded, "joined").known.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_image_of_the_wrong_size_is_refused() {
+        let dir = rom_dir_of(&[
+            ("a", CHIP_A),
+            ("b", CHIP_B),
+            ("c", CHIP_C),
+            ("set/plain.rom", b"far too long"),
+        ]);
+        let err = load_firmware::<Fam>(FamModel::Chips, &in_dir(&dir)).expect_err("refused");
+        let message = err.to_string();
+        assert!(
+            message.contains("plain.rom: it is 12 bytes") && message.contains("4 or 5"),
+            "{message}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_missing_chip_is_named_by_its_image_and_an_optional_one_left_out() {
+        let dir = rom_dir_of(&[("a", CHIP_A), ("b", CHIP_B)]);
+        let err = load_firmware::<Fam>(FamModel::Chips, &in_dir(&dir)).expect_err("no chip c");
+        assert!(err.to_string().contains("`joined`"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
