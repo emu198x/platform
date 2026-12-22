@@ -326,7 +326,8 @@ fn archive_match_rules(kind: MediaKind) -> (&'static str, &'static [&'static str
         MediaKind::Cartridge => (
             "cartridge image",
             &[
-                "a26", "a52", "a78", "bin", "car", "crt", "dgn", "gb", "gbc", "md", "nes", "rom",
+                "a26", "a52", "a78", "bin", "car", "col", "crt", "dgn", "gb", "gbc", "gen", "gg",
+                "md", "nes", "rom", "sc", "sfc", "sg", "smc", "smd", "sms",
             ],
         ),
         MediaKind::Optical => ("optical image", &["bin", "ccd", "chd", "cue", "img", "iso"]),
@@ -481,6 +482,20 @@ mod tests {
         assert_eq!(loaded.archive_member.as_deref(), Some("game.pak"));
 
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn read_media_asset_extracts_sega_and_snes_cartridges_from_zip() {
+        for ext in ["col", "gen", "gg", "sc", "sfc", "sg", "smc", "smd", "SMS"] {
+            let member = format!("Game.{ext}");
+            let path = temp_path(&format!("cart-{ext}.zip"));
+            let zip = write_zip(&[("readme.txt", b"notes"), (&member, ext.as_bytes())]);
+            fs::write(&path, zip).expect("zip test fixture should write");
+            let loaded = read_media_asset(&path, MediaKind::Cartridge).expect(ext);
+            assert_eq!(loaded.bytes, ext.as_bytes());
+            assert_eq!(loaded.archive_member, Some(member));
+            let _ = fs::remove_file(path);
+        }
     }
 
     #[test]
