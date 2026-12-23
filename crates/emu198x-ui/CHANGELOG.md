@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.48.1](https://github.com/emu198x/platform/compare/emu198x-ui-v0.48.0...emu198x-ui-v0.48.1) - 2026-12-23
+
+### Dependencies
+
+- updated the following local packages: emu198x-shell, emu198x-native-video
+
 ## [0.48.0](https://github.com/emu198x/platform/compare/emu198x-ui-v0.47.8...emu198x-ui-v0.48.0) - 2026-12-22
 
 ### Dependencies
