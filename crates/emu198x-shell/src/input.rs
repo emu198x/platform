@@ -5,9 +5,9 @@
 //! events without teaching the emulated machine about host hardware.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::HashSet;
 
-use gilrs::{Axis, Button, EventType, GamepadId, Gilrs};
+use gilrs::{Axis, Button, EventType, Gilrs};
 
 use crate::host::InputEvent;
 
@@ -150,11 +150,31 @@ impl AxisInputMap {
     }
 }
 
+/// Where one player's gamepad goes in the emulated machine.
+#[derive(Clone, Copy, Debug)]
+pub struct PlayerInputMap<'a> {
+    /// The player's buttons, and stick directions without an axis target.
+    pub buttons: &'a ButtonInputMap,
+    /// The player's analogue axes.
+    pub axes: &'a AxisInputMap,
+}
+
+impl<'a> PlayerInputMap<'a> {
+    /// A player without analogue axes: a stick works as a d-pad.
+    #[must_use]
+    pub const fn digital(buttons: &'a ButtonInputMap) -> Self {
+        const NO_AXES: &AxisInputMap = &AxisInputMap::new(&[]);
+        Self {
+            buttons,
+            axes: NO_AXES,
+        }
+    }
+}
+
 /// Polls physical gamepads and emits mapped button events.
 pub struct NativeGamepadInput {
     gilrs: Option<Gilrs>,
-    axis_states: HashMap<(GamepadId, HostControl), bool>,
-    axis_threshold: f32,
+    pads: Pads,
 }
 
 impl NativeGamepadInput {
@@ -164,8 +184,7 @@ impl NativeGamepadInput {
     pub fn new() -> Self {
         Self {
             gilrs: Gilrs::new().ok(),
-            axis_states: HashMap::new(),
-            axis_threshold: DEFAULT_AXIS_THRESHOLD,
+            pads: Pads::default(),
         }
     }
 
@@ -177,8 +196,7 @@ impl NativeGamepadInput {
 
     /// Drains pending host gamepad events into the supplied emulated event queue.
     pub fn drain_events(&mut self, map: &ButtonInputMap, output: &mut Vec<InputEvent>) {
-        const EMPTY_AXIS_MAP: AxisInputMap = AxisInputMap::new(&[]);
-        self.drain_events_with_axes(map, &EMPTY_AXIS_MAP, output);
+        self.drain_players(&[PlayerInputMap::digital(map)], output);
     }
 
     /// Drains pending host gamepad events, preferring analogue axis mappings
@@ -189,94 +207,183 @@ impl NativeGamepadInput {
         axis_map: &AxisInputMap,
         output: &mut Vec<InputEvent>,
     ) {
-        loop {
-            let event = {
-                let Some(gilrs) = self.gilrs.as_mut() else {
-                    return;
-                };
-                gilrs.next_event()
-            };
-            let Some(event) = event else {
-                return;
-            };
+        let player = PlayerInputMap {
+            buttons: button_map,
+            axes: axis_map,
+        };
+        self.drain_players(&[player], output);
+    }
 
-            match event.event {
-                EventType::ButtonPressed(button, _) => {
-                    if let Some(control) = map_gamepad_button(button)
-                        && let Some(input) = button_map.event(control, true)
-                    {
-                        output.push(input);
+    /// Drains pending host gamepad events for several players.
+    ///
+    /// The first gamepad used is the first player, the second is the next, and
+    /// so on. A gamepad beyond the last player joins the first one. Unplugging
+    /// a gamepad releases what it held and leaves its place to the next one
+    /// used.
+    pub fn drain_players(&mut self, players: &[PlayerInputMap<'_>], output: &mut Vec<InputEvent>) {
+        while let Some(event) = self.gilrs.as_mut().and_then(Gilrs::next_event) {
+            if let Some(change) = PadChange::from_gilrs(event.event) {
+                self.pads
+                    .change(usize::from(event.id), change, players, output);
+            }
+        }
+    }
+}
+
+/// The gamepad events used here, without the gilrs codes a test cannot make.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PadChange {
+    Button(Button, bool),
+    Axis(Axis, f32),
+    Unplugged,
+}
+
+impl PadChange {
+    fn from_gilrs(event: EventType) -> Option<Self> {
+        Some(match event {
+            EventType::ButtonPressed(button, _) => Self::Button(button, true),
+            EventType::ButtonReleased(button, _) => Self::Button(button, false),
+            EventType::AxisChanged(axis, value, _) => Self::Axis(axis, value),
+            EventType::Disconnected => Self::Unplugged,
+            _ => return None,
+        })
+    }
+}
+
+/// Something on a gamepad that is away from rest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Held {
+    Button(HostControl),
+    Stick(HostControl),
+    Axis(HostAxis),
+}
+
+/// Which player each gamepad is, and what each one holds. Gamepads are known
+/// by number, because a test cannot make a `GamepadId`.
+#[derive(Default)]
+struct Pads {
+    /// The gamepad in each place, in the order they were first used.
+    places: Vec<Option<usize>>,
+    held: HashSet<(usize, Held)>,
+}
+
+impl Pads {
+    fn change(
+        &mut self,
+        pad: usize,
+        change: PadChange,
+        players: &[PlayerInputMap<'_>],
+        output: &mut Vec<InputEvent>,
+    ) {
+        // Drift on a gamepad nobody has picked up does not make it a player.
+        let used = match change {
+            PadChange::Button(_, pressed) => pressed,
+            PadChange::Axis(_, value) => value.abs() >= DEFAULT_AXIS_THRESHOLD,
+            PadChange::Unplugged => false,
+        };
+        let place = if used {
+            Some(self.take_place(pad))
+        } else {
+            self.places.iter().position(|&held| held == Some(pad))
+        };
+        let player = match place {
+            Some(place) => players.get(place).or(players.first()),
+            None if players.len() == 1 => players.first(),
+            None => None,
+        };
+
+        if let Some(player) = player {
+            match change {
+                PadChange::Button(button, pressed) => {
+                    if let Some(control) = map_gamepad_button(button) {
+                        let key = (pad, Held::Button(control));
+                        if pressed {
+                            self.held.insert(key);
+                        } else {
+                            self.held.remove(&key);
+                        }
+                        output.extend(player.buttons.event(control, pressed));
                     }
                 }
-                EventType::ButtonReleased(button, _) => {
-                    if let Some(control) = map_gamepad_button(button)
-                        && let Some(input) = button_map.event(control, false)
-                    {
-                        output.push(input);
-                    }
+                PadChange::Axis(axis, value) => {
+                    self.move_axis(pad, axis, downward_axis_value(axis, value), player, output);
                 }
-                EventType::AxisChanged(axis, value, _) => {
-                    let value = downward_axis_value(axis, value);
-                    if !emit_analogue_axis(axis, value, axis_map, output) {
-                        self.update_axis(event.id, axis, value, button_map, output);
-                    }
+                PadChange::Unplugged => self.release_all(pad, player, output),
+            }
+        }
+        if change == PadChange::Unplugged {
+            for place in &mut self.places {
+                if *place == Some(pad) {
+                    *place = None;
                 }
-                _ => {}
             }
         }
     }
 
-    fn update_axis(
+    /// The gamepad's place, giving it the first empty one if it has none.
+    fn take_place(&mut self, pad: usize) -> usize {
+        if let Some(place) = self.places.iter().position(|&held| held == Some(pad)) {
+            return place;
+        }
+        if let Some(place) = self.places.iter().position(Option::is_none) {
+            self.places[place] = Some(pad);
+            return place;
+        }
+        self.places.push(Some(pad));
+        self.places.len() - 1
+    }
+
+    fn move_axis(
         &mut self,
-        gamepad_id: GamepadId,
+        pad: usize,
         axis: Axis,
         value: f32,
-        map: &ButtonInputMap,
+        player: &PlayerInputMap<'_>,
         output: &mut Vec<InputEvent>,
     ) {
+        if let Some(host_axis) = map_gamepad_analogue_axis(axis)
+            && let Some(input) = player.axes.event(host_axis, value)
+        {
+            self.held.insert((pad, Held::Axis(host_axis)));
+            output.push(input);
+            return;
+        }
         let Some((negative, positive)) = map_gamepad_axis(axis) else {
             return;
         };
-
-        self.update_axis_control(
-            gamepad_id,
-            negative,
-            value <= -self.axis_threshold,
-            map,
-            output,
-        );
-        self.update_axis_control(
-            gamepad_id,
-            positive,
-            value >= self.axis_threshold,
-            map,
-            output,
-        );
+        for (control, pressed) in [
+            (negative, value <= -DEFAULT_AXIS_THRESHOLD),
+            (positive, value >= DEFAULT_AXIS_THRESHOLD),
+        ] {
+            let key = (pad, Held::Stick(control));
+            let changed = if pressed {
+                self.held.insert(key)
+            } else {
+                self.held.remove(&key)
+            };
+            if changed {
+                output.extend(player.buttons.event(control, pressed));
+            }
+        }
     }
 
-    fn update_axis_control(
+    fn release_all(
         &mut self,
-        gamepad_id: GamepadId,
-        control: HostControl,
-        pressed: bool,
-        map: &ButtonInputMap,
+        pad: usize,
+        player: &PlayerInputMap<'_>,
         output: &mut Vec<InputEvent>,
     ) {
-        let key = (gamepad_id, control);
-        let was_pressed = self.axis_states.get(&key).copied().unwrap_or(false);
-        if was_pressed == pressed {
-            return;
-        }
-
-        if pressed {
-            self.axis_states.insert(key, true);
-        } else {
-            self.axis_states.remove(&key);
-        }
-
-        if let Some(input) = map.event(control, pressed) {
-            output.push(input);
-        }
+        self.held.retain(|&(holder, held)| {
+            if holder == pad {
+                output.extend(match held {
+                    Held::Button(control) | Held::Stick(control) => {
+                        player.buttons.event(control, false)
+                    }
+                    Held::Axis(axis) => player.axes.event(axis, 0.0),
+                });
+            }
+            holder != pad
+        });
     }
 }
 
@@ -325,22 +432,6 @@ fn map_gamepad_analogue_axis(axis: Axis) -> Option<HostAxis> {
         Axis::LeftStickY => HostAxis::LeftStickY,
         _ => return None,
     })
-}
-
-fn emit_analogue_axis(
-    axis: Axis,
-    value: f32,
-    map: &AxisInputMap,
-    output: &mut Vec<InputEvent>,
-) -> bool {
-    let Some(host_axis) = map_gamepad_analogue_axis(axis) else {
-        return false;
-    };
-    let Some(input) = map.event(host_axis, value) else {
-        return false;
-    };
-    output.push(input);
-    true
 }
 
 fn normalize_axis_value(value: f32) -> i16 {
@@ -514,10 +605,9 @@ mod tests {
     fn native_gamepad_input_new_constructs() {
         // Whether or not a backend is available depends on the host; both
         // branches return a usable value, so we just verify construction
-        // does not panic and exposes the configured threshold.
+        // does not panic and starts with no gamepad placed.
         let input = NativeGamepadInput::new();
-        assert_eq!(input.axis_threshold, DEFAULT_AXIS_THRESHOLD);
-        assert!(input.axis_states.is_empty());
+        assert!(input.pads.places.is_empty() && input.pads.held.is_empty());
         // is_available reflects whatever Gilrs::new() returned.
         let _avail = input.is_available();
     }
@@ -525,8 +615,7 @@ mod tests {
     #[test]
     fn native_gamepad_input_default_matches_new() {
         let default = NativeGamepadInput::default();
-        assert_eq!(default.axis_threshold, DEFAULT_AXIS_THRESHOLD);
-        assert!(default.axis_states.is_empty());
+        assert!(default.pads.places.is_empty() && default.pads.held.is_empty());
     }
 
     #[test]
@@ -645,35 +734,157 @@ mod tests {
         );
     }
 
-    #[test]
-    fn emit_analogue_axis_prefers_axis_event_when_mapped() {
-        const MAP: AxisInputMap =
-            AxisInputMap::new(&[(HostAxis::LeftStickX, AxisTarget::new(1, "x"))]);
-        let mut output = Vec::new();
+    const SECOND_MAP: ButtonInputMap = ButtonInputMap::new(&[
+        (HostControl::Left, ButtonTarget::new(1, "left")),
+        (HostControl::South, ButtonTarget::new(1, "fire")),
+    ]);
+    const FIRST: PlayerInputMap<'static> = PlayerInputMap::digital(&TEST_MAP);
+    const SECOND: PlayerInputMap<'static> = PlayerInputMap::digital(&SECOND_MAP);
 
-        assert!(emit_analogue_axis(Axis::LeftStickX, 1.0, &MAP, &mut output));
-        assert_eq!(
-            output,
-            [InputEvent::Axis {
-                port: 1,
-                name: Cow::Borrowed("x"),
-                value: i16::MAX,
-            }]
-        );
+    fn button(port: u8, name: &'static str, pressed: bool) -> InputEvent {
+        InputEvent::Button {
+            port,
+            name: name.into(),
+            pressed,
+        }
+    }
+
+    fn sent(
+        pads: &mut Pads,
+        players: &[PlayerInputMap<'_>],
+        pad: usize,
+        change: PadChange,
+    ) -> Vec<InputEvent> {
+        let mut output = Vec::new();
+        pads.change(pad, change, players, &mut output);
+        output
     }
 
     #[test]
-    fn emit_analogue_axis_returns_false_when_unmapped() {
-        const EMPTY: AxisInputMap = AxisInputMap::new(&[]);
-        let mut output = Vec::new();
+    fn gamepads_are_players_in_the_order_they_are_used() {
+        let (mut pads, players) = (Pads::default(), [FIRST, SECOND]);
+        let fire = |pressed| PadChange::Button(Button::South, pressed);
+        // Numbers say nothing about order. The machine's main port here is 2.
+        for (pad, port) in [(7, 2), (3, 1)] {
+            let output = sent(&mut pads, &players, pad, fire(true));
+            assert_eq!(output, [button(port, "fire", true)]);
+        }
+        // A third joins the first.
+        let output = sent(&mut pads, &players, 5, fire(true));
+        assert_eq!(output, [button(2, "fire", true)]);
+        for (pad, port) in [(3, 1), (7, 2)] {
+            let output = sent(&mut pads, &players, pad, fire(false));
+            assert_eq!(output, [button(port, "fire", false)]);
+        }
+    }
 
-        assert!(!emit_analogue_axis(
-            Axis::LeftStickX,
-            1.0,
-            &EMPTY,
-            &mut output
-        ));
-        assert!(output.is_empty());
+    #[test]
+    fn a_four_player_adapter_gives_four_gamepads_a_port_each() {
+        const FIRE: [ButtonInputMap; 4] = [
+            ButtonInputMap::new(&[(HostControl::South, ButtonTarget::new(1, "a"))]),
+            ButtonInputMap::new(&[(HostControl::South, ButtonTarget::new(2, "a"))]),
+            ButtonInputMap::new(&[(HostControl::South, ButtonTarget::new(3, "a"))]),
+            ButtonInputMap::new(&[(HostControl::South, ButtonTarget::new(4, "a"))]),
+        ];
+        let players = FIRE.each_ref().map(PlayerInputMap::digital);
+        let mut pads = Pads::default();
+        let press = PadChange::Button(Button::South, true);
+        // Then a fifth, with nowhere of its own to go.
+        for (pad, port) in [(4, 1), (0, 2), (2, 3), (1, 4), (3, 1)] {
+            let output = sent(&mut pads, &players, pad, press);
+            assert_eq!(output, [button(port, "a", true)]);
+        }
+        // Player 3 unplugs. The others keep their ports.
+        let output = sent(&mut pads, &players, 2, PadChange::Unplugged);
+        assert_eq!(output, [button(3, "a", false)]);
+        let output = sent(&mut pads, &players, 1, press);
+        assert_eq!(output, [button(4, "a", true)]);
+    }
+
+    #[test]
+    fn a_drifting_stick_does_not_take_the_first_place() {
+        let (mut pads, players) = (Pads::default(), [FIRST, SECOND]);
+        let stick = |value| PadChange::Axis(Axis::LeftStickX, value);
+        assert_eq!(sent(&mut pads, &players, 0, stick(0.1)), []);
+        let output = sent(&mut pads, &players, 1, stick(-1.0));
+        assert_eq!(output, [button(2, "left", true)]);
+        let output = sent(&mut pads, &players, 0, stick(-1.0));
+        assert_eq!(output, [button(1, "left", true)]);
+        // Holding it over sends nothing more, and letting go releases it.
+        assert_eq!(sent(&mut pads, &players, 0, stick(-0.9)), []);
+        let output = sent(&mut pads, &players, 0, stick(0.0));
+        assert_eq!(output, [button(1, "left", false)]);
+    }
+
+    #[test]
+    fn unplugging_releases_what_was_held_and_frees_the_place() {
+        const AXES: AxisInputMap =
+            AxisInputMap::new(&[(HostAxis::LeftStickX, AxisTarget::new(2, "x"))]);
+        let first = PlayerInputMap {
+            axes: &AXES,
+            ..FIRST
+        };
+        let (mut pads, players) = (Pads::default(), [first, SECOND]);
+        let fire = PadChange::Button(Button::South, true);
+        sent(&mut pads, &players, 0, fire);
+        sent(
+            &mut pads,
+            &players,
+            0,
+            PadChange::Axis(Axis::LeftStickX, 1.0),
+        );
+        sent(&mut pads, &players, 1, fire);
+
+        let output = sent(&mut pads, &players, 0, PadChange::Unplugged);
+        assert_eq!(output.len(), 2, "{output:?}");
+        assert!(output.contains(&button(2, "fire", false)));
+        assert!(output.contains(&InputEvent::Axis {
+            port: 2,
+            name: "x".into(),
+            value: 0,
+        }));
+        assert_eq!(sent(&mut pads, &players, 0, PadChange::Unplugged), []);
+
+        // The other keeps its place, and the next one used takes the empty one.
+        let output = sent(&mut pads, &players, 1, fire);
+        assert_eq!(output, [button(1, "fire", true)]);
+        let output = sent(&mut pads, &players, 9, fire);
+        assert_eq!(output, [button(2, "fire", true)]);
+    }
+
+    #[test]
+    fn every_gamepad_is_the_only_player() {
+        const AXES: AxisInputMap =
+            AxisInputMap::new(&[(HostAxis::LeftStickX, AxisTarget::new(1, "x"))]);
+        let only = PlayerInputMap {
+            axes: &AXES,
+            ..FIRST
+        };
+        let mut pads = Pads::default();
+        for pad in 0..3 {
+            // Small movements count straight away, as an analogue axis.
+            let output = sent(
+                &mut pads,
+                &[only],
+                pad,
+                PadChange::Axis(Axis::LeftStickX, 0.25),
+            );
+            assert_eq!(
+                output,
+                [InputEvent::Axis {
+                    port: 1,
+                    name: "x".into(),
+                    value: 8_191,
+                }]
+            );
+            let output = sent(
+                &mut pads,
+                &[only],
+                pad,
+                PadChange::Button(Button::East, true),
+            );
+            assert_eq!(output, [button(2, "east", true)]);
+        }
     }
 
     #[test]

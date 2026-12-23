@@ -19,7 +19,7 @@ use emu198x_shell::commands::{CATALOGUE, ShortcutKey};
 use emu198x_shell::{
     CapturedFrame, ControlCommand, HostIo, InputEvent, LatestFrameCapture, MachineCore, MediaKind,
     MediaTransportAction, MediaTransportCommand, NativeAudioOutput, NativeGamepadInput,
-    NullTraceSink, ResetKind, RunResult,
+    NullTraceSink, PlayerInputMap, ResetKind, RunResult,
 };
 use winit::keyboard::{Key, KeyCode, ModifiersState};
 
@@ -378,11 +378,13 @@ impl<S: UiSystem> HostCore<S> {
     }
 
     fn advance_machine(&mut self) -> Result<bool, UiError> {
-        self.gamepads.drain_events_with_axes(
-            self.system.button_map(),
-            self.system.axis_map(),
-            &mut self.pending_inputs,
-        );
+        let mut players = vec![PlayerInputMap {
+            buttons: self.system.button_map(),
+            axes: self.system.axis_map(),
+        }];
+        players.extend(self.system.other_players());
+        self.gamepads
+            .drain_players(&players, &mut self.pending_inputs);
 
         // Turbo (fast-load): while a tape is playing and the user armed it, run
         // unthrottled in a bounded burst so the loader races ahead. `tick`
