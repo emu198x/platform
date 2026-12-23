@@ -562,6 +562,13 @@ pub trait FamilyRuntime: MachineCore + Sized {
         &[]
     }
 
+    /// The published dumps that share an image out over pairs of chips, by
+    /// alternate bytes or words. They are tried after
+    /// [`known_firmware`](Self::known_firmware), and the same rules apply.
+    fn interleaved_firmware(_model: Self::Model) -> &'static [crate::InterleavedFirmware] {
+        &[]
+    }
+
     /// Build the variant identified by `model` from already-loaded ROMs.
     ///
     /// # Errors
