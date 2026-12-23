@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.45.1](https://github.com/emu198x/platform/compare/emu198x-shell-v0.45.0...emu198x-shell-v0.45.1) - 2026-12-23
+
+### Added
+
+- *(shell)* recognise ROMs split over pairs of chips
+
 ## [0.45.0](https://github.com/emu198x/platform/compare/emu198x-shell-v0.44.16...emu198x-shell-v0.45.0) - 2026-12-22
 
 ### Added
