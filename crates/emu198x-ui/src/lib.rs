@@ -24,6 +24,7 @@ mod host_core;
 mod icon;
 mod keyboard;
 pub mod launch;
+mod media_drop;
 mod media_open;
 mod menu;
 mod overlay;
@@ -833,6 +834,7 @@ impl<S: UiSystem> App<S> {
                 self.core
                     .mouse_button(button, state == ElementState::Pressed);
             }
+            WindowEvent::DroppedFile(path) => self.core.file_dropped(path),
             WindowEvent::Resized(size) => self.resize_surface(size.width, size.height),
             WindowEvent::ScaleFactorChanged { .. } => {
                 if let Some((width, height)) = self.window_size() {
