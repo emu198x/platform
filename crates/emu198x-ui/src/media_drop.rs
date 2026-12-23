@@ -79,8 +79,20 @@ fn kind_of(
     if extension == "zip" {
         // The zip says what it is by what is in it.
         let mut problem = None;
+        let mut unnamed_cartridge = false;
         for kind in kinds {
             match read_media_asset(path, kind) {
+                // A lone file with an unfamiliar name may be a cartridge, but
+                // only if nothing else on this machine claims it.
+                Ok(loaded)
+                    if kind == MediaKind::Cartridge
+                        && !loaded
+                            .archive_member
+                            .as_deref()
+                            .is_some_and(is_cartridge_name) =>
+                {
+                    unnamed_cartridge = true;
+                }
                 Ok(_) => return Ok(Some(kind)),
                 Err(
                     AssetLoadError::NoMatchingArchiveMember { .. }
@@ -92,6 +104,7 @@ fn kind_of(
         return match problem {
             Some(err) => Err(format!("{} could not be used.\n{err}", name(path))),
             None if is_state => Ok(None),
+            None if unnamed_cartridge => Ok(Some(MediaKind::Cartridge)),
             None => Err(format!(
                 "Nothing in {} can be loaded on this machine.",
                 name(path)
@@ -108,6 +121,17 @@ fn kind_of(
         return Ok(None);
     }
     Err(format!("This machine cannot load {}.", name(path)))
+}
+
+fn is_cartridge_name(member: &str) -> bool {
+    Path::new(member)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            media_filter(MediaKind::Cartridge)
+                .1
+                .contains(&extension.to_ascii_lowercase().as_str())
+        })
 }
 
 fn name(path: &Path) -> String {
@@ -199,6 +223,52 @@ mod tests {
             let targets = placed(&[file], C64, &["z80"]);
             assert!(matches!(&targets[0], Target::Refused(why) if why.contains(file)));
         }
+    }
+
+    /// A zip holding one empty file called `member`.
+    fn zip_of(member: &str) -> Vec<u8> {
+        let length = u8::try_from(member.len()).expect("short name");
+        let mut zip = b"PK\x03\x04\x0a\0".to_vec();
+        zip.extend([0; 20]);
+        zip.extend([length, 0, 0, 0]);
+        zip.extend(member.as_bytes());
+        let directory = u8::try_from(zip.len()).expect("short zip");
+        zip.extend(b"PK\x01\x02\x0a\0\x0a\0");
+        zip.extend([0; 20]);
+        zip.extend([length, 0]);
+        zip.extend([0; 16]);
+        zip.extend(member.as_bytes());
+        let size = 46 + length;
+        zip.extend(b"PK\x05\x06\0\0\0\0\x01\0\x01\0");
+        zip.extend([size, 0, 0, 0, directory, 0, 0, 0, 0, 0]);
+        zip
+    }
+
+    #[test]
+    fn a_zip_goes_where_the_file_inside_it_belongs() {
+        const MACHINE: &[(&str, MediaKind)] = &[
+            ("cartridge-1", MediaKind::Cartridge),
+            ("tape-1", MediaKind::Tape),
+        ];
+        let path = std::env::temp_dir().join(format!("emu198x-ui-drop-{}.zip", std::process::id()));
+        let file = path.to_str().expect("UTF-8 path");
+        for (member, states, target) in [
+            ("a.rom", &[][..], into("cartridge-1", MediaKind::Cartridge)),
+            ("a.tap", &[], into("tape-1", MediaKind::Tape)),
+            // Named after its chip, so nothing else claims it.
+            ("a.ic1", &[], into("cartridge-1", MediaKind::Cartridge)),
+            // A machine that opens zipped states gets first refusal.
+            ("a.ic1", &["zip"], Target::State),
+        ] {
+            std::fs::write(&path, zip_of(member)).expect("zip should write");
+            assert_eq!(placed(&[file], MACHINE, states), [target], "{member}");
+        }
+        std::fs::write(&path, zip_of("a.txt")).expect("zip should write");
+        assert!(matches!(
+            placed(&[file], MACHINE, &[])[0],
+            Target::Refused(_)
+        ));
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

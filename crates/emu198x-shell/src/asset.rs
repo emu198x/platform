@@ -91,7 +91,7 @@ pub enum AssetLoadError {
 /// Returns an error if file I/O fails, the zip container is invalid, or the
 /// archive does not contain exactly one firmware-like file.
 pub fn read_firmware_asset(path: &Path) -> Result<LoadedAsset, AssetLoadError> {
-    read_asset(path, "firmware image", &["rom", "bin"])
+    read_asset(path, "firmware image", &["rom", "bin"], |_| false)
 }
 
 /// Reads one host-side source or program asset from disk, expanding a zip
@@ -104,10 +104,20 @@ pub fn read_firmware_asset(path: &Path) -> Result<LoadedAsset, AssetLoadError> {
 /// `.p00` member. (Direct, non-zipped files skip the extension check, so the
 /// numbered PC64 variants `.p01`, `.p02`, … load directly too.)
 pub fn read_program_asset(path: &Path) -> Result<LoadedAsset, AssetLoadError> {
-    read_asset(path, "program file", &["bas", "d64", "prg", "t64", "p00"])
+    read_asset(
+        path,
+        "program file",
+        &["bas", "d64", "prg", "t64", "p00"],
+        |_| false,
+    )
 }
 
 /// Reads one media asset from disk, expanding a zip archive when required.
+///
+/// A cartridge archive that holds a single file loads whatever the file is
+/// called, because dumps are sometimes named after their chip (`mpr-5439.ic1`).
+/// It is still refused when the extension is another kind of media's or a
+/// document's.
 ///
 /// # Errors
 ///
@@ -115,13 +125,18 @@ pub fn read_program_asset(path: &Path) -> Result<LoadedAsset, AssetLoadError> {
 /// archive does not contain exactly one image compatible with the media kind.
 pub fn read_media_asset(path: &Path, kind: MediaKind) -> Result<LoadedAsset, AssetLoadError> {
     let (expected, extensions) = archive_match_rules(kind);
-    read_asset(path, expected, extensions)
+    let accept_only_file = match kind {
+        MediaKind::Cartridge => could_be_a_cartridge,
+        _ => |_: &str| false,
+    };
+    read_asset(path, expected, extensions, accept_only_file)
 }
 
 fn read_asset(
     path: &Path,
     expected: &'static str,
     extensions: &[&str],
+    accept_only_file: fn(&str) -> bool,
 ) -> Result<LoadedAsset, AssetLoadError> {
     let (path, member) = split_member_fragment(path);
     if !is_zip_path(&path) {
@@ -131,7 +146,13 @@ fn read_asset(
         });
     }
 
-    read_zip_asset(&path, expected, extensions, member.as_deref())
+    read_zip_asset(
+        &path,
+        expected,
+        extensions,
+        accept_only_file,
+        member.as_deref(),
+    )
 }
 
 /// Splits a trailing `#<fragment>` member selector off a `*.zip` path, e.g.
@@ -157,6 +178,7 @@ fn read_zip_asset(
     path: &Path,
     expected: &'static str,
     extensions: &[&str],
+    accept_only_file: fn(&str) -> bool,
     member: Option<&str>,
 ) -> Result<LoadedAsset, AssetLoadError> {
     let file = File::open(path)?;
@@ -167,6 +189,7 @@ fn read_zip_asset(
 
     let mut file_count = 0usize;
     let mut matches = Vec::new();
+    let mut unmatched = Vec::new();
 
     for index in 0..archive.len() {
         let entry = archive
@@ -189,6 +212,8 @@ fn read_zip_asset(
             .into_owned();
         if entry_name_matches(&name, extensions) {
             matches.push((index, name));
+        } else {
+            unmatched.push((index, name));
         }
     }
 
@@ -196,6 +221,9 @@ fn read_zip_asset(
         return Err(AssetLoadError::EmptyArchive {
             path: path.to_path_buf(),
         });
+    }
+    if matches.is_empty() && unmatched.len() == 1 && accept_only_file(&unmatched[0].1) {
+        matches = unmatched;
     }
     if matches.is_empty() {
         return Err(AssetLoadError::NoMatchingArchiveMember {
@@ -312,6 +340,23 @@ fn entry_name_matches(name: &str, extensions: &[&str]) -> bool {
                 .iter()
                 .any(|expected| ext.eq_ignore_ascii_case(expected))
         })
+}
+
+/// Whether an archive's only file may be a cartridge image, although its
+/// extension is not a cartridge's.
+fn could_be_a_cartridge(name: &str) -> bool {
+    const DOCUMENTS: &[&str] = &["diz", "htm", "html", "nfo", "pdf", "txt"];
+    const PROGRAMS: &[&str] = &["bas", "p00", "prg", "t64"];
+    ![
+        MediaKind::Tape,
+        MediaKind::Disk,
+        MediaKind::Optical,
+        MediaKind::Snapshot,
+    ]
+    .into_iter()
+    .map(|kind| archive_match_rules(kind).1)
+    .chain([DOCUMENTS, PROGRAMS])
+    .any(|extensions| entry_name_matches(name, extensions))
 }
 
 fn archive_match_rules(kind: MediaKind) -> (&'static str, &'static [&'static str]) {
@@ -496,6 +541,37 @@ mod tests {
             assert_eq!(loaded.archive_member, Some(member));
             let _ = fs::remove_file(path);
         }
+    }
+
+    #[test]
+    fn an_archives_only_file_is_a_cartridge_whatever_its_chip_name() {
+        let path = temp_path("chip.zip");
+        for name in ["mpr-5439.ic1", "GAME"] {
+            fs::write(&path, write_zip(&[(name, b"cart")])).expect("zip should write");
+            let loaded = read_media_asset(&path, MediaKind::Cartridge).expect(name);
+            assert_eq!(loaded.bytes, b"cart");
+            assert_eq!(loaded.archive_member.as_deref(), Some(name));
+        }
+        let refused: [&[(&str, &[u8])]; 5] = [
+            &[("game.tap", b"")],
+            &[("game.d64", b"")],
+            &[("game.sna", b"")],
+            &[("readme.txt", b"")],
+            &[("a.ic1", b""), ("b.ic2", b"")],
+        ];
+        for entries in refused {
+            fs::write(&path, write_zip(entries)).expect("zip should write");
+            assert!(
+                matches!(
+                    read_media_asset(&path, MediaKind::Cartridge),
+                    Err(AssetLoadError::NoMatchingArchiveMember { .. })
+                ),
+                "{entries:?}"
+            );
+        }
+        fs::write(&path, write_zip(&[("a.ic1", b"")])).expect("zip should write");
+        assert!(read_media_asset(&path, MediaKind::Disk).is_err());
+        let _ = fs::remove_file(path);
     }
 
     #[test]
