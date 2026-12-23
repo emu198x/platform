@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.48.3](https://github.com/emu198x/platform/compare/emu198x-ui-v0.48.2...emu198x-ui-v0.48.3) - 2026-12-23
+
+### Added
+
+- give each gamepad its own player
+
 ## [0.48.2](https://github.com/emu198x/platform/compare/emu198x-ui-v0.48.1...emu198x-ui-v0.48.2) - 2026-12-23
 
 ### Added
