@@ -28,7 +28,7 @@ use crate::menu::AppCommand;
 use crate::{
     HostControl, MouseButton, PictureArea, UiError, UiSystem, VideoFilter, export, keyboard,
 };
-use crate::{media_open, quick_load};
+use crate::{media_drop, media_open, quick_load};
 use emu198x_pointer as pointer;
 
 const MAX_CATCH_UP_FRAMES: u32 = 4;
@@ -206,6 +206,8 @@ pub(crate) struct HostCore<S: UiSystem> {
     /// the frame boundary so an action never tears down state mid-frame.
     command_tx: Sender<AppCommand>,
     command_rx: Receiver<AppCommand>,
+    /// Files dropped on the window since the last tick.
+    dropped_files: Vec<PathBuf>,
 }
 
 impl<S: UiSystem> HostCore<S> {
@@ -251,7 +253,14 @@ impl<S: UiSystem> HostCore<S> {
             paused: false,
             command_tx,
             command_rx,
+            dropped_files: Vec::new(),
         }
+    }
+
+    /// A file was dropped on the window. It loads at the next frame boundary,
+    /// with any others dropped with it.
+    pub(crate) fn file_dropped(&mut self, path: PathBuf) {
+        self.dropped_files.push(path);
     }
 
     /// A sender for commands from the shell's menu.
@@ -284,6 +293,7 @@ impl<S: UiSystem> HostCore<S> {
         while let Ok(command) = self.command_rx.try_recv() {
             self.handle_command(shell, command)?;
         }
+        self.load_dropped_files(shell)?;
         if self.paused {
             // Nothing runs; input events wake the window sooner than this.
             return Ok(Wake::At(Instant::now() + PAUSED_WAKE));
@@ -981,9 +991,19 @@ impl<S: UiSystem> HostCore<S> {
         let Some(path) = shell.pick_file("Open State", filter) else {
             return Ok(()); // user cancelled
         };
-        if let Err(err) = self.system.load_state_file(&mut self.runner.runtime, &path) {
+        self.load_state_file(shell, &path).map(|_| ())
+    }
+
+    /// Open the state at `path`, as File → Open State does once a file is
+    /// chosen. Returns why the machine refused it, if it did.
+    fn load_state_file(
+        &mut self,
+        shell: &mut impl Shell,
+        path: &Path,
+    ) -> Result<Option<String>, UiError> {
+        if let Err(err) = self.system.load_state_file(&mut self.runner.runtime, path) {
             eprintln!("state: cannot load {}: {err}", path.display());
-            return Ok(());
+            return Ok(Some(err));
         }
         self.release_all_keys();
         shell.reset_video_history();
@@ -992,7 +1012,7 @@ impl<S: UiSystem> HostCore<S> {
         self.refresh_all_port_drives(shell);
         println!("state: loaded {}", path.display());
         shell.request_redraw();
-        Ok(())
+        Ok(None)
     }
 
     /// State → Save State As…: serialise via [`MachineCore::snapshot`], then
@@ -1266,6 +1286,44 @@ impl<S: UiSystem> HostCore<S> {
         Ok(())
     }
 
+    /// Load the files dropped since the last tick, each where
+    /// [`media_drop::place`] says, and tell the user about any that cannot be
+    /// used.
+    fn load_dropped_files(&mut self, shell: &mut impl Shell) -> Result<(), UiError> {
+        if self.dropped_files.is_empty() {
+            return Ok(());
+        }
+        let paths = std::mem::take(&mut self.dropped_files);
+        let slots: Vec<(String, MediaKind)> = self
+            .runner
+            .runtime
+            .profile()
+            .media_slots
+            .iter()
+            .map(|slot| (slot.id.to_string(), slot.kind))
+            .collect();
+        let states = self
+            .system
+            .state_open_filter()
+            .map_or(&[][..], |(_, extensions)| extensions);
+        for (path, target) in media_drop::place(paths, &slots, states) {
+            let refused = match target {
+                media_drop::Target::Slot { slot, kind } => {
+                    self.load_media_file(shell, &path, &slot, kind)?;
+                    None
+                }
+                media_drop::Target::State => self.load_state_file(shell, &path)?,
+                media_drop::Target::Refused(why) => Some(why),
+            };
+            if let Some(why) = refused {
+                self.release_all_keys();
+                shell.message("Open Media", Notice::Warning, &why);
+                self.next_slice_at = Instant::now();
+            }
+        }
+        Ok(())
+    }
+
     /// File → Eject: eject whatever media occupies `slot` via
     /// [`MachineCore::eject_media`], then refresh the picture. A runtime that
     /// rejects the eject (empty slot, no eject wired for this slot, or an
@@ -1450,17 +1508,22 @@ pub(crate) fn shortcut_key_code(key: ShortcutKey) -> Option<KeyCode> {
 /// `#[non_exhaustive]`, so an unknown kind falls back to no extension filter.
 pub(crate) fn media_filter(kind: MediaKind) -> (&'static str, &'static [&'static str]) {
     match kind {
-        MediaKind::Tape => ("Tape images", &["tap", "tzx", "cas", "t64", "tsx", "cdt"]),
+        MediaKind::Tape => (
+            "Tape images",
+            &["tap", "tzx", "cas", "t64", "tsx", "cdt", "csw", "pzx"],
+        ),
         MediaKind::Disk => (
             "Disk images",
             &[
-                "dsk", "adf", "d64", "trd", "img", "scl", "fdi", "do", "po", "st",
+                "dsk", "adf", "d64", "trd", "img", "scl", "fdi", "do", "po", "st", "atr", "d71",
+                "d81", "fds", "g64", "ipf", "nib", "vdk", "woz",
             ],
         ),
         MediaKind::Cartridge => (
             "Cartridge ROMs",
             &[
-                "bin", "rom", "a26", "a52", "a78", "col", "sg", "nes", "crt", "car", "cart",
+                "bin", "rom", "a26", "a52", "a78", "col", "sg", "nes", "crt", "car", "cart", "dgn",
+                "gb", "gbc", "gen", "gg", "md", "sc", "sfc", "smc", "smd", "sms",
             ],
         ),
         MediaKind::Optical => ("Disc images", &["iso", "cue", "chd"]),
