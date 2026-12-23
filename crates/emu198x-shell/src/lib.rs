@@ -73,7 +73,7 @@ pub use host::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use input::{
     AxisInputMap, AxisTarget, ButtonInputMap, ButtonTarget, HostAxis, HostControl,
-    NativeGamepadInput,
+    NativeGamepadInput, PlayerInputMap,
 };
 pub use keyboard::{KeyTiming, KeyboardTarget, STANDARD_KEY_TIMING, StandardKeyboard};
 pub use known_firmware::{DumpPart, InterleavedFirmware, KnownFirmware};

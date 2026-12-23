@@ -60,7 +60,7 @@ use winit::window::{Fullscreen, Window, WindowAttributes, WindowId};
 pub use emu198x_native_video::VideoFilter;
 pub use emu198x_shell::display::{Display, PictureArea};
 pub use emu198x_shell::{
-    AxisInputMap, AxisTarget, ButtonInputMap, ButtonTarget, HostAxis, HostControl,
+    AxisInputMap, AxisTarget, ButtonInputMap, ButtonTarget, HostAxis, HostControl, PlayerInputMap,
 };
 pub use keyboard::KeywordModifier;
 pub use winit::event::MouseButton;
@@ -204,6 +204,17 @@ pub trait UiSystem {
     /// [`Self::button_map`], it may vary by the system's current variant.
     fn axis_map(&self) -> &'static AxisInputMap {
         &EMPTY_AXIS_MAP
+    }
+
+    /// Where the gamepads of players two and up go, in order.
+    ///
+    /// The first gamepad used follows [`Self::button_map`] and
+    /// [`Self::axis_map`], the next follows the first entry here, and so on:
+    /// one entry for a machine with two controller ports, three for a
+    /// four-player adapter. Like [`Self::button_map`], it may vary with what is
+    /// plugged in. Default: none, and every gamepad is the first player.
+    fn other_players(&self) -> &'static [PlayerInputMap<'static>] {
+        &[]
     }
 
     /// Whether this system offers host-layout character input, enabled by default.
