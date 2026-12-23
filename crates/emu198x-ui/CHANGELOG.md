@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.48.2](https://github.com/emu198x/platform/compare/emu198x-ui-v0.48.1...emu198x-ui-v0.48.2) - 2026-12-23
+
+### Added
+
+- *(ui)* load tapes, disks and cartridges dropped on the window
+
 ## [0.48.1](https://github.com/emu198x/platform/compare/emu198x-ui-v0.48.0...emu198x-ui-v0.48.1) - 2026-12-23
 
 ### Dependencies
