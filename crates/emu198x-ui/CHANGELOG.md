@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.48.4](https://github.com/emu198x/platform/compare/emu198x-ui-v0.48.3...emu198x-ui-v0.48.4) - 2026-12-23
+
+### Fixed
+
+- load a zipped cartridge whatever the ROM inside is called
+
 ## [0.48.3](https://github.com/emu198x/platform/compare/emu198x-ui-v0.48.2...emu198x-ui-v0.48.3) - 2026-12-23
 
 ### Added
