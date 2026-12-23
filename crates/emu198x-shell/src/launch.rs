@@ -291,6 +291,13 @@ pub trait MachineApp: Default {
     /// Help lines for the machine's controls, one per line, indented four
     /// spaces. Shown under `Controls:` and printed when the window opens.
     const CONTROLS: &'static str;
+    /// Help lines for the machine's ROMs, shown under `Firmware:`. A machine
+    /// that boots any returns [`firmware_help`](crate::firmware_help) for its
+    /// runtime. Empty, the default, leaves the section out.
+    #[must_use]
+    fn firmware_help() -> String {
+        String::new()
+    }
     /// Machine flags that, like `--script`, select script mode on their
     /// own. For a headless harness whose callers never pass `--headless`
     /// (the Dragon's smoke and XRoar comparison flags).
@@ -452,6 +459,10 @@ pub trait MachineApp: Default {
 /// The full `--help` text for a machine.
 #[must_use]
 pub fn usage<A: MachineApp>() -> String {
+    let mut firmware = A::firmware_help();
+    if !firmware.is_empty() {
+        firmware = format!("Firmware:\n{firmware}\n");
+    }
     format!(
         "\
 Usage: {bin} [OPTIONS]
@@ -473,7 +484,7 @@ Automation:
     --headless      run without a window (implied by --script)
     --mcp           serve this machine over MCP on stdio
 
-Controls:
+{firmware}Controls:
 {controls}
 ",
         bin = A::BIN_NAME,
@@ -565,6 +576,8 @@ pub fn script_report<A: MachineApp>(app: &A, common: &CommonCli) -> Result<Value
     }
 
     let runtime = app.build_runtime()?;
+    let mut firmware = Map::new();
+    report_firmware(&mut firmware);
     let mut session =
         HeadlessSession::new_with_query_provider(runtime, app.frame_ticks(), app.query_provider());
 
@@ -606,7 +619,7 @@ pub fn script_report<A: MachineApp>(app: &A, common: &CommonCli) -> Result<Value
     }
 
     observations.extend(session.blank_frame_observation());
-    let mut report = Map::new();
+    let mut report = firmware;
     app.report(session.machine(), &mut report);
     append_execution_report(
         &mut report,
@@ -620,6 +633,20 @@ pub fn script_report<A: MachineApp>(app: &A, common: &CommonCli) -> Result<Value
             .map_err(|err| LaunchError::Run(format!("failed to encode report: {err}")))?,
     );
     Ok(Value::Object(report))
+}
+
+/// Add `unrecognised_firmware` to a headless report when the machine was built
+/// from an image that matches no known dump: a list of `{id, file}`. The
+/// launcher's own report has it; a machine with its own script mode calls this
+/// after building its runtime.
+pub fn report_firmware(report: &mut Map<String, Value>) {
+    let images: Vec<Value> = crate::unrecognised_firmware()
+        .into_iter()
+        .map(|(id, file)| serde_json::json!({ "id": id, "file": file }))
+        .collect();
+    if !images.is_empty() {
+        report.insert("unrecognised_firmware".to_owned(), images.into());
+    }
 }
 
 /// Native request counts belong to the session, not a machine's potentially

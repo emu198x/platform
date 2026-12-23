@@ -76,7 +76,7 @@ pub use input::{
     NativeGamepadInput,
 };
 pub use keyboard::{KeyTiming, KeyboardTarget, STANDARD_KEY_TIMING, StandardKeyboard};
-pub use known_firmware::{DumpPart, KnownFirmware};
+pub use known_firmware::{DumpPart, InterleavedFirmware, KnownFirmware};
 pub use loaders::{BasicProgramLoaded, LoaderError, TapeAutoloaded};
 pub use machine::{
     Family, FamilyRuntime, MachineCore, MachineId, MachineProfile, ProfileId, Region, ResetKind,
@@ -97,7 +97,8 @@ pub use time::{ClockDesc, ClockRate, MachineTime};
 pub use variants::{
     FirmwareOverrides, FirmwareResolveError, FirmwareSource, LoadedFirmware, RomConvention,
     VariantSwitched, build_replacement, build_variant, build_variant_or_blank, build_variant_with,
-    load_firmware, read_firmware, resolve_firmware, swap_variant,
+    firmware_help, load_firmware, read_firmware, resolve_firmware, swap_variant,
+    unrecognised_firmware,
 };
 pub use video::{
     DEFAULT_RECORDING_FADE_MS, VideoRecorder, VideoRecordingError, VideoRecordingSummary,
