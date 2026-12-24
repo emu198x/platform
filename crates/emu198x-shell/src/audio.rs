@@ -203,9 +203,8 @@ impl AudioBuffer {
         if needed == 0 {
             return;
         }
-        // Startup/recovery priming also exists in the read-only donor
-        // Emu198x-Oldest/crates/emu-core/src/audio.rs (AudioQueue). Here the
-        // threshold is format-derived and capped at the caller's queue bound.
+        // Wait for a reserve before starting, or after running dry. Its size
+        // comes from the output format, up to the caller's queue bound.
         let threshold = self.reserve_samples.max(needed.min(self.max_samples));
         if !self.primed && self.samples.len() < threshold {
             return;
