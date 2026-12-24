@@ -34,6 +34,13 @@ const MAX_STEP: i32 = 100;
 /// say — must not have corrections pile up and land at once.
 const MAX_WAIT_FRAMES: u32 = 4;
 
+/// Frames a guest pointer may be hidden before the loop takes it as gone.
+///
+/// A desktop hides its pointer while it draws under it: GEM does so for up to
+/// five frames as it opens its windows. Half a second allows for longer drawing
+/// and still gives the cursor back soon after a game takes the screen.
+const MAX_HIDDEN_FRAMES: u32 = 25;
+
 /// Relative cursor motion with the part-count remainder carried forward.
 #[derive(Debug, Default)]
 pub struct RelativeMotion {
@@ -71,6 +78,8 @@ impl RelativeMotion {
 pub struct PointerSync {
     target: Option<(f64, f64)>,
     awaiting: Option<Awaiting>,
+    /// Frames since the guest pointer was last seen.
+    hidden_frames: u32,
 }
 
 #[derive(Debug)]
@@ -146,10 +155,10 @@ impl PointerSync {
     }
 
     /// The counts to send after a frame, given where the guest pointer is
-    /// now, or `None` when there is nothing to send. A guest pointer that has
-    /// gone, as when a game takes the screen, stops the loop until the next
-    /// [`set_target`](Self::set_target), so the cursor goes back to plain
-    /// movement.
+    /// now, or `None` when there is nothing to send. A guest pointer hidden for
+    /// a moment is waited for. One that has gone, as when a game takes the
+    /// screen, stops the loop until the next [`set_target`](Self::set_target),
+    /// so the cursor goes back to plain movement.
     pub fn after_frame(
         &mut self,
         guest: Option<(f64, f64)>,
@@ -159,9 +168,13 @@ impl PointerSync {
             return None;
         }
         let Some(guest) = guest else {
-            self.reset();
+            self.hidden_frames += 1;
+            if self.hidden_frames > MAX_HIDDEN_FRAMES {
+                self.reset();
+            }
             return None;
         };
+        self.hidden_frames = 0;
         self.correction(guest, counts_per_pixel)
     }
 }
@@ -337,8 +350,24 @@ mod tests {
         assert_eq!(sync.after_frame(Some((0.0, 0.0)), ONE), None, "no target");
         sync.set_target(Some((50.0, 0.0)));
         assert_eq!(sync.after_frame(Some((0.0, 0.0)), ONE), Some((45, 0)));
-        assert_eq!(sync.after_frame(None, ONE), None);
+        for _ in 0..=MAX_HIDDEN_FRAMES {
+            assert!(sync.is_active());
+            assert_eq!(sync.after_frame(None, ONE), None);
+        }
         assert!(!sync.is_active(), "the cursor goes back to plain movement");
+    }
+
+    #[test]
+    fn a_pointer_hidden_for_a_moment_still_reaches_the_cursor() {
+        let mut sync = PointerSync::default();
+        sync.set_target(Some((50.0, 0.0)));
+        for _ in 0..3 {
+            assert_eq!(sync.after_frame(Some((0.0, 0.0)), ONE), Some((45, 0)));
+            for _ in 0..MAX_HIDDEN_FRAMES {
+                assert_eq!(sync.after_frame(None, ONE), None);
+            }
+            assert_eq!(sync.after_frame(Some((45.0, 0.0)), ONE), Some((5, 0)));
+        }
     }
 
     #[test]
