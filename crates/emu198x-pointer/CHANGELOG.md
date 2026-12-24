@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.46.5](https://github.com/emu198x/platform/compare/emu198x-pointer-v0.46.4...emu198x-pointer-v0.46.5) - 2026-12-24
+
+### Added
+
+- offer the shell and pointer crates under MIT or Apache-2.0
+
 ## [0.46.4](https://github.com/emu198x/platform/compare/emu198x-pointer-v0.46.3...emu198x-pointer-v0.46.4) - 2026-12-24
 
 ### Fixed
