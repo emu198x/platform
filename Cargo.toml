@@ -21,7 +21,7 @@ embed-resource = "3.0"
 emu198x-shell = { path = "crates/emu198x-shell", version = "0.45.5" }
 gilrs = "0.11"
 gtk4 = { version = "0.11", features = ["v4_6"] }
-muda = { version = "=0.22.2", default-features = false }
+muda = { version = "=0.22.3", default-features = false }
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false }
 objc2-foundation = { version = "0.3", default-features = false }
