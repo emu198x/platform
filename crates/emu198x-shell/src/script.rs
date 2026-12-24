@@ -466,7 +466,8 @@ pub enum ScriptStep {
     /// Run the CPU until it reaches a source line.
     ///
     /// Resolves `file`:`line` to the lowest address that line assembled to,
-    /// then runs as `run_until_pc` does. Requires a loaded sidecar. Emits
+    /// then runs as `run_until_pc` does. A line in switched memory is reached
+    /// only while its own page is in. Requires a loaded sidecar. Emits
     /// [`ScriptObservation::RunUntilLine`].
     RunUntilLine {
         /// Source file name. Matched against the sidecar's recorded path in
@@ -1058,7 +1059,8 @@ pub enum ScriptObservation {
         file: String,
         /// Source line asked for.
         line: u32,
-        /// Address that line assembled to, absent if it emitted no bytes.
+        /// Address the line is at, absent if it emitted no bytes. If its
+        /// memory page wasn't switched in, the address it has when it is.
         addr: Option<u32>,
         /// `true` when PC reached that address before the budget expired.
         reached: bool,
@@ -1691,6 +1693,7 @@ impl ScriptStep {
                 Ok(Some(observation))
             }
             Self::DebugSymbol { name } => {
+                session.sync_debug_symbols();
                 let Some(symbols) = session.debug_symbols() else {
                     return Err(ScriptError::NoDebugInfo {
                         step: "debug_symbol",
@@ -1707,13 +1710,14 @@ impl ScriptStep {
                 max_steps,
             } => {
                 let budget = max_steps.unwrap_or(RUN_UNTIL_MAX_STEPS);
+                session.sync_debug_symbols();
                 let Some(symbols) = session.debug_symbols() else {
                     return Err(ScriptError::NoDebugInfo {
                         step: "run_until_line",
                     });
                 };
-                let resolved = symbols.addr_of_line(file, *line);
-                let Some(target_pc) = resolved else {
+                let starts = symbols.line_starts(file, *line);
+                let Some(expected) = starts.expected(&session.machine().memory_windows()) else {
                     // The line emitted no bytes, so there is nowhere to break.
                     // Report that without running the machine: running to the
                     // budget would look like "the line was never reached".
@@ -1730,41 +1734,54 @@ impl ScriptStep {
                     }));
                 };
 
-                let Some(target) = session.machine_mut().debug_target_mut() else {
-                    return Err(ScriptError::SystemSpecificStep {
-                        step: "run_until_line",
-                    });
+                let no_target = || ScriptError::SystemSpecificStep {
+                    step: "run_until_line",
                 };
                 let mut ticks = 0u64;
                 let mut steps = 0u64;
-                let mut reached = false;
-                while steps < budget {
-                    if target.pc() == target_pc {
-                        reached = true;
+                let mut reached;
+                loop {
+                    let machine = session.machine();
+                    let pc = machine.debug_target().ok_or_else(no_target)?.pc();
+                    // Asked again at every instruction: the program can switch
+                    // another page in at any of them.
+                    reached = starts.at(pc, || machine.memory_windows());
+                    if reached || steps >= budget {
                         break;
                     }
+                    let target = session
+                        .machine_mut()
+                        .debug_target_mut()
+                        .ok_or_else(no_target)?;
                     let (step_ticks, instruction_completed) = step_debug_target(target);
                     ticks += step_ticks;
                     if !instruction_completed {
+                        let pc = target.pc();
+                        let machine = session.machine();
+                        reached = starts.at(pc, || machine.memory_windows());
                         break;
                     }
                     steps += 1;
                 }
-                reached |= target.pc() == target_pc;
+                let target = session
+                    .machine_mut()
+                    .debug_target_mut()
+                    .ok_or_else(no_target)?;
                 // As `run_until_pc`: derived state was left behind while
                 // stepping, so resync before anything reads it (#915).
                 target.resync();
                 let pc = target.pc();
-                // Re-borrowed after the run: this is where the machine
+                // Looked up after the run: this is where the machine
                 // actually stopped, which is the line a debugger highlights.
                 // On a clean hit it is the requested line; when the budget
                 // ran out it is wherever the program got to, which is the
                 // more useful answer than repeating what was asked for.
+                session.sync_debug_symbols();
                 let stopped_at = session.debug_symbols().and_then(|s| s.line_at(pc));
                 Ok(Some(ScriptObservation::RunUntilLine {
                     file: file.clone(),
                     line: *line,
-                    addr: Some(target_pc),
+                    addr: Some(if reached { pc } else { expected }),
                     reached,
                     pc,
                     stopped_at,
@@ -1883,6 +1900,7 @@ impl ScriptStep {
                 // Symbolised in a second pass: `target` holds a borrow of the
                 // session for the decode loop, and the sidecar lives on the
                 // session beside the machine, not inside it.
+                session.sync_debug_symbols();
                 if let Some(symbols) = session.debug_symbols() {
                     for instruction in &mut decoded {
                         instruction.symbol = symbols.symbol_at(instruction.addr).map(str::to_owned);
@@ -2457,10 +2475,11 @@ mod tests {
     use crate::error::MachineError;
     use crate::host::{AudioPacket, FramePacket, HostIo, PixelFormat};
     use crate::machine::{
-        Family, MachineId, MachineProfile, ProfileId, Region, ResetKind, RunResult, StopReason,
+        Family, MachineId, MachineProfile, MemoryWindow, ProfileId, Region, ResetKind, RunResult,
+        StopReason,
     };
     use crate::media::{FirmwareRequirement, MediaSlot, WritebackPolicy};
-    use crate::query::SessionQueryProvider;
+    use crate::query::{NoAdditionalQueries, SessionQueryProvider};
     use crate::time::{ClockDesc, ClockRate, MachineTime};
     use serde_json::json;
 
@@ -2482,6 +2501,9 @@ mod tests {
         step_completes: bool,
         step_ticks: u64,
         big_endian: bool,
+        /// Where the CPU is after each instruction, and the page then at
+        /// `$C000`. Empty for a machine that stays at zero, without banks.
+        visits: Vec<(u32, u16)>,
     }
 
     impl DummyMachine {
@@ -2520,18 +2542,26 @@ mod tests {
                 step_completes: true,
                 step_ticks: 0,
                 big_endian: false,
+                visits: Vec::new(),
             }
         }
     }
 
     // A trivial debug surface over the dummy machine's RAM, so the generic
     // `memory_read` step has a `DebugTarget` to read through.
+    impl DummyMachine {
+        fn visit(&self) -> Option<(u32, u16)> {
+            let now = usize::try_from(self.instruction_starts).expect("a short run");
+            self.visits.get(now).or(self.visits.last()).copied()
+        }
+    }
+
     impl crate::debug::DebugPrimitives for DummyMachine {
         fn dbg_resync(&mut self) {
             self.resyncs += 1;
         }
         fn dbg_pc(&self) -> u32 {
-            0
+            self.visit().map_or(0, |(pc, _)| pc)
         }
         fn dbg_peek(&self, addr: u32) -> u8 {
             self.ram.get(addr as usize).copied().unwrap_or(0)
@@ -2780,7 +2810,99 @@ mod tests {
         ));
     }
 
+    /// `draw` is on line 5, in page 1; `music` is on line 12, in page 3. Both
+    /// are at `$C010` when their page is in.
+    fn banked_session(visits: &[(u32, u16)]) -> HeadlessSession<DummyMachine, NoAdditionalQueries> {
+        let mut machine = DummyMachine::new();
+        machine.visits = visits.to_vec();
+        let mut session = HeadlessSession::new(machine, 1);
+        let symbols = DebugSymbols::from_ndjson(
+            include_str!("../tests/debug198x/spectrum128-banked.debug198x"),
+            "spectrum128-banked.debug198x",
+        )
+        .expect("fixture loads");
+        session.set_debug_symbols(Some(symbols));
+        session
+    }
+
+    fn run_to_line(
+        session: &mut HeadlessSession<DummyMachine, NoAdditionalQueries>,
+        line: u32,
+    ) -> (Option<u32>, bool, u64, Option<u32>) {
+        let step = ScriptStep::RunUntilLine {
+            file: "spectrum128-banked.s".into(),
+            line,
+            max_steps: Some(10),
+        };
+        match step.execute_collect(session).expect("runs") {
+            Some(ScriptObservation::RunUntilLine {
+                addr,
+                reached,
+                steps,
+                stopped_at,
+                ..
+            }) => (addr, reached, steps, stopped_at.map(|at| at.line)),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_symbol_resolves_only_while_its_own_page_is_in() {
+        let mut session = banked_session(&[(0, 1), (0, 3), (0, 6)]);
+        for expected in [(Some(0xc010), None), (None, Some(0xc010)), (None, None)] {
+            let mut lookup = |name: &str| {
+                let step = ScriptStep::DebugSymbol { name: name.into() };
+                match step.execute_collect(&mut session).expect("looks up") {
+                    Some(ScriptObservation::DebugSymbol { addr, .. }) => addr,
+                    other => panic!("{other:?}"),
+                }
+            };
+            assert_eq!((lookup("draw"), lookup("music")), expected);
+            session.machine_mut().instruction_starts += 1;
+        }
+    }
+
+    #[test]
+    fn a_line_is_reached_only_with_its_own_page_in() {
+        // The program passes the shared address in page 1, then in page 3.
+        let visits = [(0x8000, 6), (0xc010, 1), (0x8000, 1), (0xc010, 3)];
+        let mut session = banked_session(&visits);
+        assert_eq!(
+            run_to_line(&mut session, 12),
+            (Some(0xc010), true, 3, Some(12))
+        );
+        let mut session = banked_session(&visits);
+        assert_eq!(
+            run_to_line(&mut session, 5),
+            (Some(0xc010), true, 1, Some(5))
+        );
+    }
+
+    #[test]
+    fn a_line_whose_page_never_comes_in_is_not_reached() {
+        let mut session = banked_session(&[(0xc010, 1)]);
+        // Its address is still given, and so is the line it is really on.
+        assert_eq!(
+            run_to_line(&mut session, 12),
+            (Some(0xc010), false, 10, Some(5))
+        );
+        // A line with no code runs nothing.
+        assert_eq!(run_to_line(&mut session, 6), (None, false, 0, None));
+    }
+
     impl MachineCore for DummyMachine {
+        fn memory_windows(&self) -> Vec<MemoryWindow> {
+            self.visit()
+                .map(|(_, page)| MemoryWindow {
+                    slot: 3,
+                    page,
+                    base: 0xc000,
+                    size: 0x4000,
+                })
+                .into_iter()
+                .collect()
+        }
+
         fn profile(&self) -> &MachineProfile {
             &self.profile
         }

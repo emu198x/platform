@@ -30,12 +30,21 @@
 //! ones — Amiga hunks — are placed by the loader at run time, so the consumer
 //! supplies the real address with [`DebugSymbols::set_section_base`]. That
 //! override is what [`debug198x::BaseMap`] exists for.
+//!
+//! # Switched memory
+//!
+//! Sections in different banks can share an address. The machine reports which
+//! pages are switched in, and only the sections in those pages resolve.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use debug198x::{BaseMap, DebugInfo, FORMAT, FORMAT_VERSION, Header, SectionId, Space, SymbolKind};
+use debug198x::{
+    BaseMap, DebugInfo, FORMAT, FORMAT_VERSION, Header, LineSpan, SectionId, Space, SymbolKind,
+};
 use serde::{Deserialize, Serialize};
+
+use crate::machine::MemoryWindow;
 
 /// Why a sidecar could not be loaded.
 #[derive(Debug, thiserror::Error)]
@@ -111,6 +120,61 @@ impl PagedSlot {
     }
 }
 
+/// Where a source line's code starts, for each section it has code in.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LineStarts {
+    /// The lowest address outside switched memory.
+    fixed: Option<u32>,
+    paged: Vec<PagedStart>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PagedStart {
+    slot: u8,
+    page: u16,
+    offset: u64,
+}
+
+impl LineStarts {
+    /// Whether the machine has arrived at the line: at its address, with its
+    /// own page switched in.
+    pub(crate) fn at(&self, pc: u32, windows: impl FnOnce() -> Vec<MemoryWindow>) -> bool {
+        if self.fixed == Some(pc) {
+            return true;
+        }
+        !self.paged.is_empty()
+            && windows().iter().any(|window| {
+                pc.checked_sub(window.base).is_some_and(|offset| {
+                    offset < window.size
+                        && self.paged.iter().any(|start| {
+                            start.page == window.page && start.offset == u64::from(offset)
+                        })
+                })
+            })
+    }
+
+    /// Where to expect the line: its address if it is switched in, or the one
+    /// it has in the window the assembler meant it for. `None` if the line has
+    /// no code, or none the machine can place.
+    pub(crate) fn expected(&self, windows: &[MemoryWindow]) -> Option<u32> {
+        let paged = |matches: fn(&PagedStart, &MemoryWindow) -> bool| {
+            self.paged
+                .iter()
+                .flat_map(|start| windows.iter().map(move |window| (start, window)))
+                .filter(|(start, window)| matches(start, window))
+                .filter_map(|(start, window)| {
+                    window.base.checked_add(u32::try_from(start.offset).ok()?)
+                })
+                .min()
+        };
+        self.fixed
+            .into_iter()
+            .chain(paged(|start, window| start.page == window.page))
+            .min()
+            .or_else(|| paged(|start, window| start.slot == window.slot))
+    }
+}
+
 /// A loaded `.debug198x` sidecar, plus any section-base overrides.
 #[derive(Clone, Debug)]
 pub struct DebugSymbols {
@@ -119,6 +183,10 @@ pub struct DebugSymbols {
     /// Live paging state, when the consumer is a banked machine. Empty for
     /// flat and relocatable images, which use `bases` alone.
     slots: Vec<PagedSlot>,
+    /// The bases a caller supplied, which `bases` starts from.
+    given: BaseMap,
+    /// Whether the machine itself reported `slots`.
+    reported: bool,
     path: PathBuf,
 }
 
@@ -172,6 +240,8 @@ impl DebugSymbols {
             info,
             bases: BTreeMap::new(),
             slots: Vec::new(),
+            given: BaseMap::new(),
+            reported: false,
             path,
         })
     }
@@ -184,6 +254,56 @@ impl DebugSymbols {
     /// `None` rather than a wrong answer.
     pub fn set_section_base(&mut self, section: SectionId, base: u64) {
         self.bases.insert(section, base);
+        self.given.insert(section, base);
+    }
+
+    /// Adopts the pages a machine has switched in, as
+    /// [`MachineCore::memory_windows`](crate::MachineCore::memory_windows)
+    /// reports them.
+    ///
+    /// From then on a section in switched memory resolves only while its page
+    /// is in, whatever base it was given. Other sections keep theirs. With no
+    /// windows, nothing changes unless a machine had reported some before.
+    pub fn set_memory_windows(&mut self, windows: &[MemoryWindow]) {
+        if windows.is_empty() {
+            if self.reported {
+                self.reported = false;
+                self.slots.clear();
+                self.bases = self.given.clone();
+            }
+            return;
+        }
+        self.set_paging_from_slots(windows.iter().map(|window| {
+            (
+                window.slot,
+                window.page,
+                u64::from(window.base),
+                u64::from(window.size),
+            )
+        }));
+        self.reported = true;
+        self.bases.extend(self.given_fixed_bases());
+    }
+
+    /// The supplied bases of sections that aren't in switched memory.
+    fn given_fixed_bases(&self) -> BaseMap {
+        self.given
+            .iter()
+            .filter(|(id, _)| self.paged_space(**id).is_none())
+            .map(|(id, base)| (*id, *base))
+            .collect()
+    }
+
+    /// The slot and page a section belongs to, if it is in switched memory.
+    fn paged_space(&self, id: SectionId) -> Option<(u8, u16)> {
+        self.info
+            .sections
+            .iter()
+            .find(|section| section.id == id)
+            .and_then(|section| match section.space {
+                Some(Space::Paged { slot, page }) => Some((slot, page)),
+                _ => None,
+            })
     }
 
     /// Replaces the whole base map with the sections currently mapped.
@@ -200,6 +320,7 @@ impl DebugSymbols {
     /// into it decline to answer rather than answering from another bank.
     pub fn set_paging(&mut self, mapped: impl IntoIterator<Item = (SectionId, u64)>) {
         self.bases = mapped.into_iter().collect();
+        self.given.clone_from(&self.bases);
     }
 
     /// Adopts a machine's live slot→page state as the paging state.
@@ -287,12 +408,19 @@ impl DebugSymbols {
     fn bases_at(&self, addr: u32) -> Option<BaseMap> {
         let addr = u64::from(addr);
         let live = self.slots.iter().find(|slot| slot.contains(addr))?;
-        Some(
+        Some(self.bases_in(live))
+    }
+
+    /// The base map for one slot: the sections in its page, and the supplied
+    /// bases of sections outside switched memory.
+    fn bases_in(&self, live: &PagedSlot) -> BaseMap {
+        let mut bases = self.given_fixed_bases();
+        bases.extend(
             self.sections_in_page(live.page)
                 .into_iter()
-                .map(|section| (section, live.base))
-                .collect(),
-        )
+                .map(|section| (section, live.base)),
+        );
+        bases
     }
 
     /// The sidecar's header — producing tool, CPU, dialect, source files.
@@ -386,11 +514,7 @@ impl DebugSymbols {
             found.extend(resolve(&self.bases));
         } else {
             for live in &self.slots {
-                let bases: BaseMap = self
-                    .sections_in_page(live.page)
-                    .into_iter()
-                    .map(|section| (section, live.base))
-                    .collect();
+                let bases = self.bases_in(live);
                 // A constant needs no section mapped, so an empty map would
                 // report it once for every slot.
                 if !bases.is_empty() {
@@ -508,6 +632,52 @@ impl DebugSymbols {
             .filter(|span| span.line == line && pick(&span.file))
             .filter_map(|span| self.absolute(span.section, span.offset))
             .collect()
+    }
+
+    /// Where `file` line `line` starts, so a machine can run until it gets
+    /// there. Unlike [`DebugSymbols::addr_of_line`], this includes code in
+    /// pages that aren't switched in, if the machine has reported its windows.
+    pub(crate) fn line_starts(&self, file: &str, line: u32) -> LineStarts {
+        if self.slots.is_empty() {
+            return LineStarts {
+                fixed: self.addr_of_line(file, line),
+                paged: Vec::new(),
+            };
+        }
+        let mut starts = LineStarts::default();
+        for span in self.spans_on(file, line) {
+            if let Some((slot, page)) = self.paged_space(span.section) {
+                let offset = span.offset;
+                match starts
+                    .paged
+                    .iter_mut()
+                    .find(|start| (start.slot, start.page) == (slot, page))
+                {
+                    Some(start) => start.offset = start.offset.min(offset),
+                    None => starts.paged.push(PagedStart { slot, page, offset }),
+                }
+            } else if let Some(addr) = self.absolute(span.section, span.offset) {
+                starts.fixed = Some(starts.fixed.map_or(addr, |lowest| lowest.min(addr)));
+            }
+        }
+        starts
+    }
+
+    /// The spans on a line, with the file chosen as
+    /// [`DebugSymbols::addr_of_line`] chooses it.
+    fn spans_on(&self, file: &str, line: u32) -> Vec<&LineSpan> {
+        let on = |pick: &dyn Fn(&str) -> bool| -> Vec<&LineSpan> {
+            self.info
+                .lines
+                .iter()
+                .filter(|span| span.line == line && pick(&span.file))
+                .collect()
+        };
+        let exact = on(&|recorded| recorded == file);
+        if !exact.is_empty() || self.files_named(file).len() > 1 {
+            return exact;
+        }
+        on(&|recorded| basename(recorded) == basename(file))
     }
 
     /// Distinct recorded source files whose basename matches `file`.
@@ -913,6 +1083,54 @@ mod tests {
         sym.set_paging([]);
         assert_eq!(sym.symbol_at(0xc010), None);
         assert_eq!(sym.line_at(0xc010), None);
+    }
+
+    /// A cartridge's fixed code keeps the address it was given while the
+    /// bank beside it changes, and a base given for a banked section stops
+    /// counting once the machine reports its windows.
+    #[test]
+    fn reported_windows_leave_fixed_sections_alone() {
+        let text = [
+            r#"{"t":"header","format":"debug198x","format_version":"0.1","tool":"t","tool_version":"0","cpu":"6502","dialect":"ca65","sources":["m.s"]}"#,
+            r#"{"t":"section","id":0,"name":"BANK0","space":{"slot":2,"page":0}}"#,
+            r#"{"t":"section","id":1,"name":"BANK1","space":{"slot":2,"page":1}}"#,
+            r#"{"t":"section","id":2,"name":"CODE","base":49152}"#,
+            r#"{"t":"section","id":3,"name":"RAMCODE"}"#,
+            r#"{"t":"symbol","name":"show0","kind":"label","section":0,"offset":4}"#,
+            r#"{"t":"symbol","name":"show1","kind":"label","section":1,"offset":4}"#,
+            r#"{"t":"symbol","name":"reset","kind":"label","section":2,"offset":8}"#,
+            r#"{"t":"symbol","name":"copied","kind":"label","section":3,"offset":0}"#,
+        ]
+        .join("\n");
+        let mut sym = DebugSymbols::from_ndjson(&text, "m.debug198x").expect("loads");
+        sym.set_section_base(1, 0x8000);
+        sym.set_section_base(3, 0x9000);
+        let window = |slot, page, base| MemoryWindow {
+            slot,
+            page,
+            base,
+            size: 0x4000,
+        };
+        let found = |sym: &DebugSymbols| {
+            ["show0", "show1", "reset", "copied"].map(|name| sym.addr_of(name))
+        };
+        let given = [None, Some(0x8004), Some(0xc008), Some(0x9000)];
+
+        sym.set_memory_windows(&[]);
+        assert_eq!(found(&sym), given, "no windows leaves the supplied bases");
+        sym.set_memory_windows(&[window(2, 0, 0x8000), window(3, 7, 0xc000)]);
+        assert_eq!(
+            found(&sym),
+            [Some(0x8004), None, Some(0xc008), Some(0x9000)]
+        );
+        assert_eq!(sym.symbol_at(0x8004), Some("show0"));
+        assert_eq!(sym.symbol_at(0x9000), Some("copied"));
+        assert_eq!(sym.symbol_at(0xc008), Some("reset"));
+        sym.set_memory_windows(&[window(2, 5, 0x8000), window(3, 7, 0xc000)]);
+        assert_eq!(found(&sym), [None, None, Some(0xc008), Some(0x9000)]);
+        // Another machine, without windows, goes back to the supplied bases.
+        sym.set_memory_windows(&[]);
+        assert_eq!(found(&sym), given);
     }
 
     /// Mapping two pages into one slot describes a machine that cannot exist,

@@ -310,6 +310,20 @@ impl<M, Q> HeadlessSession<M, Q> {
         self.debug_symbols.as_mut()
     }
 
+    /// Tells the attached symbols which memory pages are switched in now, on
+    /// a machine that reports them.
+    ///
+    /// Call it before a lookup whenever the machine may have run. The script
+    /// steps and tools here already do.
+    pub fn sync_debug_symbols(&mut self)
+    where
+        M: MachineCore,
+    {
+        if let Some(symbols) = &mut self.debug_symbols {
+            symbols.set_memory_windows(&self.machine.memory_windows());
+        }
+    }
+
     /// Returns the wrapped machine runtime.
     #[must_use]
     pub fn machine(&self) -> &M {
