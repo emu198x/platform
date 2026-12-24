@@ -630,7 +630,8 @@ where
     );
     common(
         "debug_symbol",
-        "Resolve a symbol from the loaded sidecar to its address (or a constant to its value).",
+        "Resolve a symbol from the loaded sidecar to its address (or a constant to its value). \
+         `null` if it is unknown, or in a memory bank that isn't switched in.",
         json!({
             "type": "object",
             "required": ["name"],
@@ -642,6 +643,7 @@ where
     common(
         "run_until_line",
         "Break on a source line: run until PC reaches the first address `file`:`line` assembled to. \
+         A line in a memory bank counts only while that bank is switched in. \
          Reports the line actually stopped on.",
         json!({
             "type": "object",

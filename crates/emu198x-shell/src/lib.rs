@@ -79,8 +79,8 @@ pub use keyboard::{KeyTiming, KeyboardTarget, STANDARD_KEY_TIMING, StandardKeybo
 pub use known_firmware::{DumpPart, InterleavedFirmware, KnownFirmware};
 pub use loaders::{BasicProgramLoaded, LoaderError, TapeAutoloaded};
 pub use machine::{
-    Family, FamilyRuntime, MachineCore, MachineId, MachineProfile, ProfileId, Region, ResetKind,
-    RunResult, StopReason,
+    Family, FamilyRuntime, MachineCore, MachineId, MachineProfile, MemoryWindow, ProfileId, Region,
+    ResetKind, RunResult, StopReason,
 };
 pub use media::{FirmwareRequirement, MediaImage, MediaKind, MediaSet, MediaSlot, WritebackPolicy};
 pub use port_io::PortIoTarget;

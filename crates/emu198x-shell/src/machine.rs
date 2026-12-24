@@ -189,8 +189,35 @@ impl RunResult {
     }
 }
 
+/// A stretch of CPU address space and the memory page switched into it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct MemoryWindow {
+    /// The window's number, as a debug file's `space.slot` gives it.
+    pub slot: u8,
+    /// The page in it now, as a debug file's `space.page` gives it.
+    pub page: u16,
+    /// The CPU address the window starts at.
+    pub base: u32,
+    /// The window's length in bytes.
+    pub size: u32,
+}
+
 /// Narrow shared contract implemented by machine runtimes.
 pub trait MachineCore {
+    /// The windows that hold switchable memory, each with the page in it now.
+    ///
+    /// Symbol and line lookups use these to tell apart code from different
+    /// pages at one address. Page numbers must be the ones assemblers write,
+    /// so leave out a window whose pages they don't number, such as a
+    /// Spectrum's ROM. A page that is in two windows is listed twice.
+    ///
+    /// Default: none, for a machine without bank switching. A machine that
+    /// reports windows and supports [`Self::profile_cycles`] must give each
+    /// profiled address its page too.
+    fn memory_windows(&self) -> Vec<MemoryWindow> {
+        Vec::new()
+    }
+
     /// Fixed CPU-cycle unit for static comparison, when the runtime can supply it.
     fn cycle_profile_timing(&self) -> Option<crate::static_cycles::CycleTiming> {
         None
