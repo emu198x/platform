@@ -20,4 +20,6 @@ Each crate is versioned on its own and bumps only when it changes. Releases go
 through release-plz: merging its release pull request tags the crate and
 publishes it.
 
-Licensed GPL-2.0-or-later.
+`emu198x-shell` and `emu198x-pointer` are licensed under MIT or Apache-2.0,
+whichever you prefer. `docs/provenance.md` says how we checked them. The other
+crates are licensed GPL-2.0-or-later until we've checked them too.

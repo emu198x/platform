@@ -9,7 +9,7 @@ edition.workspace = true
 # workspace-shape.md, § Amendment 2026-11-02). Started at the version it
 # already carried in-tree.
 version = "0.45.4"
-license.workspace = true
+license = "MIT OR Apache-2.0"
 repository.workspace = true
 
 [dependencies]
