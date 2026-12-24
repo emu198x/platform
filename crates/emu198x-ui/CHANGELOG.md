@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.48.6](https://github.com/emu198x/platform/compare/emu198x-ui-v0.48.5...emu198x-ui-v0.48.6) - 2026-12-24
+
+### Dependencies
+
+- updated the following local packages: emu198x-pointer
+
 ## [0.48.5](https://github.com/emu198x/platform/compare/emu198x-ui-v0.48.4...emu198x-ui-v0.48.5) - 2026-12-24
 
 ### Dependencies
