@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.45.4](https://github.com/emu198x/platform/compare/emu198x-shell-v0.45.3...emu198x-shell-v0.45.4) - 2026-12-24
+
+### Added
+
+- *(shell)* look up symbols in the memory bank that is switched in
+
 ## [0.45.3](https://github.com/emu198x/platform/compare/emu198x-shell-v0.45.2...emu198x-shell-v0.45.3) - 2026-12-23
 
 ### Fixed
