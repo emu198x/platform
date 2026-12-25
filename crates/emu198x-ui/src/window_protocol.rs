@@ -25,7 +25,7 @@ pub use crate::menu::{AppCommand, FILTER_OPTIONS, SCALE_OPTIONS, filter_name};
 use crate::{DrivePortInfo, VariantInfo, VideoFilter};
 
 /// Changed whenever a message changes shape.
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 
 /// The largest message either end will read. A frame is a few hundred
 /// kilobytes; this only stops a corrupt length from allocating gigabytes.
@@ -37,6 +37,10 @@ pub struct SlotInfo {
     pub id: String,
     pub display_name: String,
     pub kind: MediaKind,
+    /// Offer to put a blank tape or disk in.
+    pub blank: bool,
+    /// Offer to export the disk in it.
+    pub export: bool,
 }
 
 /// A machine variant, for the Machine menu.

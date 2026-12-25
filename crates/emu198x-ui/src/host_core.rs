@@ -17,9 +17,9 @@ use std::time::{Duration, Instant};
 use emu198x_native_video::PresentationProfile;
 use emu198x_shell::commands::{CATALOGUE, ShortcutKey};
 use emu198x_shell::{
-    CapturedFrame, ControlCommand, HostIo, InputEvent, LatestFrameCapture, MachineCore, MediaKind,
-    MediaTransportAction, MediaTransportCommand, NativeAudioOutput, NativeGamepadInput,
-    NullTraceSink, PlayerInputMap, ResetKind, RunResult,
+    CapturedFrame, ControlCommand, HostIo, InputEvent, LatestFrameCapture, MachineCore, MediaImage,
+    MediaKind, MediaSet, MediaTransportAction, MediaTransportCommand, NativeAudioOutput,
+    NativeGamepadInput, NullTraceSink, PlayerInputMap, ResetKind, RunResult,
 };
 use winit::keyboard::{Key, KeyCode, ModifiersState};
 
@@ -89,6 +89,45 @@ pub(crate) trait Shell {
     ) -> Option<PathBuf>;
     /// Show a message box.
     fn message(&mut self, title: &str, level: Notice, text: &str);
+}
+
+/// Ask where to save `bytes`, write them to a new file, and say what happened.
+/// An existing file is never replaced, and what was exported stays in the
+/// machine, so a failure can be retried.
+fn write_export(
+    shell: &mut impl Shell,
+    title: &str,
+    name: &str,
+    (label, extension): (&str, &str),
+    bytes: &[u8],
+) {
+    let Some(path) = shell.pick_save_file(
+        &format!("{title} — choose a new file"),
+        &format!("{name}.{extension}"),
+        (label, &[extension]),
+        false,
+    ) else {
+        return;
+    };
+    match export::write_new_file(&path, bytes) {
+        Ok(()) => shell.message(
+            title,
+            Notice::Info,
+            &format!(
+                "Exported {} bytes to {}.\nThe {name} remains available in this session.",
+                bytes.len(),
+                path.display()
+            ),
+        ),
+        Err(err) => shell.message(
+            title,
+            Notice::Error,
+            &format!(
+                "Could not export to {}: {err}\nChoose a new filename and try again. The {name} has been kept.",
+                path.display()
+            ),
+        ),
+    }
 }
 
 /// When the core next wants a tick.
@@ -947,6 +986,8 @@ impl<S: UiSystem> HostCore<S> {
             AppCommand::SetFilter(filter) => self.set_video_filter(shell, filter),
             AppCommand::OpenMedia { slot, kind } => self.open_media(shell, &slot, kind)?,
             AppCommand::Eject { slot } => self.eject_media(shell, &slot)?,
+            AppCommand::InsertBlank { slot, kind } => self.insert_blank(shell, &slot, kind)?,
+            AppCommand::ExportDisk { slot } => self.export_disk(shell, &slot),
             AppCommand::SwitchVariant(id) => self.switch_to_variant(shell, &id)?,
             AppCommand::SetPortDrive { device, kind_id } => {
                 self.set_port_drive(shell, device, &kind_id);
@@ -1055,7 +1096,6 @@ impl<S: UiSystem> HostCore<S> {
     /// Export the recording to a new host file; cancellation and write failures
     /// retain the recording so the user can retry. Dialogs run at a frame boundary.
     fn export_tape(&mut self, shell: &mut impl Shell) {
-        const TITLE: &str = "Export Tape Recording";
         let Some((label, extension)) = self.system.tape_export_filter() else {
             return;
         };
@@ -1063,37 +1103,58 @@ impl<S: UiSystem> HostCore<S> {
         let bytes = match self.system.export_tape(&self.runner.runtime) {
             Ok(bytes) => bytes,
             Err(message) => {
-                shell.message(TITLE, Notice::Warning, &message);
+                shell.message("Export Tape Recording", Notice::Warning, &message);
                 return;
             }
         };
-        let Some(path) = shell.pick_save_file(
-            "Export Tape Recording — choose a new file",
-            &format!("recording.{extension}"),
-            (label, &[extension]),
-            false,
-        ) else {
-            return;
-        };
-        match export::write_new_file(&path, &bytes) {
-            Ok(()) => shell.message(
-                TITLE,
-                Notice::Info,
-                &format!(
-                    "Exported {} bytes to {}.\nThe recording remains available in this session.",
-                    bytes.len(),
-                    path.display()
-                ),
-            ),
-            Err(err) => shell.message(
-                TITLE,
-                Notice::Error,
-                &format!(
-                    "Could not export to {}: {err}\nChoose a new filename and try again. The recording has been kept.",
-                    path.display()
-                ),
-            ),
+        write_export(
+            shell,
+            "Export Tape Recording",
+            "recording",
+            (label, extension),
+            &bytes,
+        );
+    }
+
+    /// Export the disk in `slot`, with what the machine has written to it, to
+    /// a new host file. The disk stays in the drive.
+    fn export_disk(&mut self, shell: &mut impl Shell, slot: &str) {
+        const TITLE: &str = "Export Disk";
+        self.release_all_keys();
+        match self.system.export_disk(&self.runner.runtime, slot) {
+            Ok((bytes, extension)) => {
+                write_export(shell, TITLE, "disk", ("Disk image", extension), &bytes);
+            }
+            Err(message) => shell.message(TITLE, Notice::Warning, &message),
         }
+    }
+
+    /// Put a blank tape or disk in `slot` for the machine to save on.
+    fn insert_blank(
+        &mut self,
+        shell: &mut impl Shell,
+        slot: &str,
+        kind: MediaKind,
+    ) -> Result<(), UiError> {
+        let Some(bytes) = self.system.blank_media(slot) else {
+            return Ok(());
+        };
+        self.release_all_keys();
+        let mut set = MediaSet::new();
+        set.push(MediaImage::new(slot.to_owned(), kind, &bytes).writable(true));
+        if let Err(err) = self.runner.runtime.load_media(&set) {
+            shell.message(
+                "Insert Blank",
+                Notice::Warning,
+                &format!("The blank could not be inserted.\n{err}"),
+            );
+            self.next_slice_at = Instant::now();
+            return Ok(());
+        }
+        self.refresh_frame()?;
+        println!("media: blank in slot \"{slot}\"");
+        shell.request_redraw();
+        Ok(())
     }
 
     /// The id of the machine's tape slot (the first `Tape`-kind media slot in
@@ -1270,9 +1331,11 @@ impl<S: UiSystem> HostCore<S> {
         slot: &str,
         kind: MediaKind,
     ) -> Result<(), UiError> {
-        if let Err(message) =
-            media_open::load(path, slot, kind, |set| self.runner.runtime.load_media(set))
-        {
+        // A disk that can be exported takes the machine's writes in memory.
+        let writable = kind == MediaKind::Disk && self.system.exports_disk(slot);
+        if let Err(message) = media_open::load(path, slot, kind, writable, |set| {
+            self.runner.runtime.load_media(set)
+        }) {
             // A native modal can consume key-up events while it owns focus.
             self.release_all_keys();
             shell.message("Open Media", Notice::Warning, &message);

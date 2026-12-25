@@ -25,7 +25,7 @@ use std::borrow::Cow;
 #[cfg(not(target_os = "linux"))]
 use std::collections::HashMap;
 
-use crate::{DrivePortInfo, VariantInfo};
+use crate::{DrivePortInfo, UiSystem, VariantInfo};
 
 use emu198x_native_video::VideoFilter;
 #[cfg(not(target_os = "linux"))]
@@ -46,6 +46,30 @@ pub struct MachineMenu<'a> {
     pub host_keyboard: bool,
     /// Configurable drive ports (empty ⇒ no Drives menu).
     pub drive_ports: &'a [DrivePortInfo],
+    /// What each media slot offers for saving, in slot order.
+    pub saving: &'a [SlotSaving],
+}
+
+/// What a media slot offers someone who wants to save on it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SlotSaving {
+    /// A blank tape or disk can be put in.
+    pub blank: bool,
+    /// The disk in it can be exported.
+    pub export: bool,
+}
+
+impl SlotSaving {
+    /// What `system` offers for each of `slots`.
+    pub fn for_slots<S: UiSystem>(system: &S, slots: &[MediaSlot]) -> Vec<Self> {
+        slots
+            .iter()
+            .map(|slot| Self {
+                blank: system.blank_media(&slot.id).is_some(),
+                export: system.exports_disk(&slot.id),
+            })
+            .collect()
+    }
 }
 
 /// Window-scale values offered in the View menu's radio group.
@@ -89,6 +113,13 @@ pub enum AppCommand {
     /// counterpart to [`Self::OpenMedia`]; the slot comes from the machine's
     /// profile and is handed to [`emu198x_shell::MachineCore::eject_media`].
     Eject { slot: Cow<'static, str> },
+    /// Put a blank tape or disk in the named slot, to save on.
+    InsertBlank {
+        slot: Cow<'static, str>,
+        kind: MediaKind,
+    },
+    /// Write the disk in the named slot to a new user-chosen file.
+    ExportDisk { slot: Cow<'static, str> },
     /// Switch the live machine to the variant with this id (menu Machine →
     /// variant radio). The id round-trips through [`crate::UiSystem::switch_variant`].
     SwitchVariant(Cow<'static, str>),
@@ -139,6 +170,8 @@ impl AppCommand {
             Self::SetFilter(_) => "view.filter",
             Self::OpenMedia { .. } => "media.open",
             Self::Eject { .. } => "media.eject",
+            Self::InsertBlank { .. } => "media.blank",
+            Self::ExportDisk { .. } => "media.disk.export",
             Self::SwitchVariant(_) => "machine.variant",
             Self::SetPortDrive { .. } => "machine.drive",
             Self::MediaTransport {
@@ -222,6 +255,7 @@ impl AppMenu {
             current_variant,
             drive_ports,
             host_keyboard,
+            saving,
         } = *machine;
         let root = Menu::new();
         let mut action_map = HashMap::new();
@@ -249,7 +283,7 @@ impl AppMenu {
         // gets the right slots — no per-system code.
         let file_menu = (!media_slots.is_empty() || state_open).then(|| {
             let file_menu = Submenu::new("File", true);
-            for slot in media_slots {
+            for (index, slot) in media_slots.iter().enumerate() {
                 let item = MenuItem::new(
                     expect_command("media.open").label_for(&slot.display_name),
                     true,
@@ -279,6 +313,25 @@ impl AppMenu {
                     },
                 );
                 file_menu.append(&eject).expect("append eject item");
+
+                let offers = saving.get(index).copied().unwrap_or_default();
+                let extra = [
+                    offers.blank.then(|| {
+                        let slot = slot.id.clone();
+                        let kind = media_slots[index].kind;
+                        ("media.blank", AppCommand::InsertBlank { slot, kind })
+                    }),
+                    offers.export.then(|| {
+                        let slot = slot.id.clone();
+                        ("media.disk.export", AppCommand::ExportDisk { slot })
+                    }),
+                ];
+                for (id, command) in extra.into_iter().flatten() {
+                    let label = expect_command(id).label_for(&slot.display_name);
+                    let item = MenuItem::new(label, true, None);
+                    action_map.insert(item.id().clone(), command);
+                    file_menu.append(&item).expect("append save item");
+                }
             }
             if state_open {
                 if !media_slots.is_empty() {
@@ -636,6 +689,13 @@ mod tests {
             },
             AppCommand::Eject {
                 slot: Cow::Borrowed("tape-1"),
+            },
+            AppCommand::InsertBlank {
+                slot: Cow::Borrowed("tape-1"),
+                kind: MediaKind::Tape,
+            },
+            AppCommand::ExportDisk {
+                slot: Cow::Borrowed("drive-8"),
             },
             AppCommand::SwitchVariant(Cow::Borrowed("zx-48k")),
             AppCommand::SetPortDrive {

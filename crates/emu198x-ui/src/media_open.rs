@@ -8,6 +8,7 @@ pub(crate) fn load(
     path: &Path,
     slot: &str,
     kind: MediaKind,
+    writable: bool,
     apply: impl FnOnce(&MediaSet<'_>) -> Result<(), MachineError>,
 ) -> Result<(), String> {
     let loaded = read_media_asset(path, kind).map_err(|err| {
@@ -17,7 +18,7 @@ pub(crate) fn load(
         )
     })?;
     let mut set = MediaSet::new();
-    set.push(MediaImage::new(slot.to_owned(), kind, &loaded.bytes));
+    set.push(MediaImage::new(slot.to_owned(), kind, &loaded.bytes).writable(writable));
     apply(&set).map_err(|err| {
         eprintln!("media: {} rejected by the machine: {err}", path.display());
         format!(
@@ -64,6 +65,7 @@ mod tests {
             &folder.0.join("absent.tap"),
             "tape-1",
             MediaKind::Tape,
+            false,
             |_| {
                 called.set(true);
                 Ok(())
@@ -80,7 +82,7 @@ mod tests {
         let path = folder.0.join("damaged.zip");
         std::fs::write(&path, b"not a zip archive").expect("write damaged archive");
         let called = Cell::new(false);
-        let result = load(&path, "tape-1", MediaKind::Tape, |_| {
+        let result = load(&path, "tape-1", MediaKind::Tape, false, |_| {
             called.set(true);
             Ok(())
         });
@@ -98,7 +100,7 @@ mod tests {
         let path = folder.0.join("selected.tap");
         let bytes = [19, 0, 0, 0, 100];
         std::fs::write(&path, bytes).expect("write selected media");
-        let message = load(&path, "tape-1", MediaKind::Tape, |set| {
+        let message = load(&path, "tape-1", MediaKind::Tape, false, |set| {
             assert_eq!(set.images.len(), 1);
             assert_eq!(set.images[0].bytes, bytes);
             Err(MachineError::InvalidMedia {
@@ -114,7 +116,7 @@ mod tests {
         let valid = [2, 0, 255, 255];
         std::fs::write(&path, valid).expect("write replacement media");
         let called = Cell::new(false);
-        load(&path, "tape-1", MediaKind::Tape, |set| {
+        load(&path, "tape-1", MediaKind::Tape, false, |set| {
             assert_eq!(set.images.len(), 1);
             let image = &set.images[0];
             assert_eq!(image.slot, "tape-1");
@@ -127,5 +129,20 @@ mod tests {
         .expect("later valid load must still reach runtime");
         assert!(called.get());
         assert_eq!(std::fs::read(&path).expect("read accepted media"), valid);
+    }
+
+    #[test]
+    fn a_writable_load_leaves_the_file_alone() {
+        let folder = Folder::new();
+        let path = folder.0.join("selected.d64");
+        std::fs::write(&path, [1, 2, 3]).expect("write selected disk");
+        let writable = Cell::new(false);
+        load(&path, "drive-8", MediaKind::Disk, true, |set| {
+            writable.set(set.images[0].writable);
+            Ok(())
+        })
+        .expect("load");
+        assert!(writable.get());
+        assert_eq!(std::fs::read(&path).expect("read disk"), [1, 2, 3]);
     }
 }

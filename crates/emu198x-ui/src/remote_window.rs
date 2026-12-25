@@ -278,6 +278,8 @@ fn setup<S: UiSystem>(core: &HostCore<S>, video: VideoFilter) -> WindowSetup {
                 id: slot.id.to_string(),
                 display_name: slot.display_name.to_string(),
                 kind: slot.kind,
+                blank: system.blank_media(&slot.id).is_some(),
+                export: system.exports_disk(&slot.id),
             })
             .collect(),
         variants: system.variants().iter().map(VariantEntry::from).collect(),
