@@ -25,6 +25,7 @@ use winit::keyboard::{Key, KeyCode, ModifiersState};
 
 use crate::host_audio::HostAudio;
 use crate::menu::AppCommand;
+use crate::unexported::{self, Exported, MediaEvent};
 use crate::{
     HostControl, MouseButton, PictureArea, UiError, UiSystem, VideoFilter, export, keyboard,
 };
@@ -89,27 +90,31 @@ pub(crate) trait Shell {
     ) -> Option<PathBuf>;
     /// Show a message box.
     fn message(&mut self, title: &str, level: Notice, text: &str);
+    /// Ask a question with a Cancel button and one labelled `accept`. `true`
+    /// if the user chose `accept`.
+    fn confirm(&mut self, title: &str, text: &str, accept: &str) -> bool;
 }
 
 /// Ask where to save `bytes`, write them to a new file, and say what happened.
 /// An existing file is never replaced, and what was exported stays in the
-/// machine, so a failure can be retried.
+/// machine, so a failure can be retried. `true` if the file was written.
 fn write_export(
     shell: &mut impl Shell,
     title: &str,
     name: &str,
     (label, extension): (&str, &str),
     bytes: &[u8],
-) {
+) -> bool {
     let Some(path) = shell.pick_save_file(
         &format!("{title} — choose a new file"),
         &format!("{name}.{extension}"),
         (label, &[extension]),
         false,
     ) else {
-        return;
+        return false;
     };
-    match export::write_new_file(&path, bytes) {
+    let written = export::write_new_file(&path, bytes);
+    match &written {
         Ok(()) => shell.message(
             title,
             Notice::Info,
@@ -128,6 +133,7 @@ fn write_export(
             ),
         ),
     }
+    written.is_ok()
 }
 
 /// When the core next wants a tick.
@@ -247,6 +253,11 @@ pub(crate) struct HostCore<S: UiSystem> {
     command_rx: Receiver<AppCommand>,
     /// Files dropped on the window since the last tick.
     dropped_files: Vec<PathBuf>,
+    /// Each tape and disk that can be exported, as it was when it went in or
+    /// was last exported. See [`crate::unexported`].
+    exported: Exported,
+    /// The user asked to quit, and nothing is left to ask about.
+    quit: bool,
 }
 
 impl<S: UiSystem> HostCore<S> {
@@ -268,7 +279,7 @@ impl<S: UiSystem> HostCore<S> {
         let presentation = PresentationProfile::for_filter(video);
         let (command_tx, command_rx) = channel();
         let host_keyboard = system.supports_host_keyboard();
-        Self {
+        let mut core = Self {
             system,
             runner,
             scale,
@@ -293,7 +304,68 @@ impl<S: UiSystem> HostCore<S> {
             command_tx,
             command_rx,
             dropped_files: Vec::new(),
+            exported: Exported::default(),
+            quit: false,
+        };
+        core.remember_media(|_| true);
+        core
+    }
+
+    /// Whether the session should end: the user asked to quit, and agreed to
+    /// lose anything not exported.
+    pub(crate) const fn quit_requested(&self) -> bool {
+        self.quit
+    }
+
+    /// Record the tapes and disks in the slots `chosen` picks as they stand,
+    /// so only later changes count as unexported.
+    fn remember_media(&mut self, chosen: impl Fn(&str) -> bool) {
+        let slots = &self.runner.runtime.profile().media_slots;
+        for slot in slots.iter().filter(|slot| chosen(&slot.id)) {
+            let now = unexported::contents(&self.system, &self.runner.runtime, slot);
+            self.exported.remember(&slot.id, now);
         }
+    }
+
+    /// Ask before losing what the slots `chosen` picks hold, if any of it has
+    /// not been exported. `true` to go ahead. `doing` starts the sentence that
+    /// says what would lose it.
+    fn may_lose(
+        &mut self,
+        shell: &mut impl Shell,
+        doing: &str,
+        chosen: impl Fn(&Self, &str) -> bool,
+    ) -> bool {
+        let names: Vec<String> = self
+            .runner
+            .runtime
+            .profile()
+            .media_slots
+            .iter()
+            .filter(|slot| chosen(self, &slot.id))
+            .filter(|slot| {
+                let now = unexported::contents(&self.system, &self.runner.runtime, slot);
+                self.exported.has_changed(&slot.id, now.as_deref())
+            })
+            .map(unexported::name)
+            .collect();
+        if names.is_empty() {
+            return true;
+        }
+        // A native modal can consume key-up events while it owns focus.
+        self.release_all_keys();
+        let agreed = shell.confirm(
+            "Not Exported",
+            &unexported::question(doing, &names),
+            "Discard",
+        );
+        self.next_slice_at = Instant::now();
+        agreed
+    }
+
+    /// Whether `event` takes away what is in `slot`.
+    fn loses(&self, slot: &str, event: MediaEvent) -> bool {
+        !self.system.keeps_media(slot, event)
     }
 
     /// A file was dropped on the window. It loads at the next frame boundary,
@@ -902,6 +974,12 @@ impl<S: UiSystem> HostCore<S> {
     /// from running the refresh frame propagates.
     fn quick_load(&mut self, shell: &mut impl Shell) -> Result<(), UiError> {
         let path = self.state_slot_path();
+        // With no state to load, go straight to the message that says so.
+        if path.as_deref().is_some_and(Path::exists)
+            && !self.may_lose(shell, "Loading a state", |_, _| true)
+        {
+            return Ok(());
+        }
         if let Err(message) =
             quick_load::restore(path.as_deref(), |bytes| self.runner.runtime.restore(bytes))
         {
@@ -916,6 +994,7 @@ impl<S: UiSystem> HostCore<S> {
         self.release_all_keys();
         shell.reset_video_history();
         self.refresh_frame()?;
+        self.remember_media(|_| true);
         // A restored snapshot can carry a different drive layout.
         self.refresh_all_port_drives(shell);
         if let Some(path) = path {
@@ -979,7 +1058,27 @@ impl<S: UiSystem> HostCore<S> {
         command: AppCommand,
     ) -> Result<(), UiError> {
         match command {
-            AppCommand::Reset => self.reset_machine(shell)?,
+            AppCommand::Quit => {
+                self.quit = self.may_lose(shell, "Closing the window", |_, _| true);
+            }
+            AppCommand::Reset => {
+                if self.may_lose(shell, "Resetting the machine", |core, slot| {
+                    core.loses(slot, MediaEvent::Reset)
+                }) {
+                    self.reset_machine(shell)?;
+                    let system = &self.system;
+                    let kept: Vec<String> = self
+                        .runner
+                        .runtime
+                        .profile()
+                        .media_slots
+                        .iter()
+                        .filter(|slot| system.keeps_media(&slot.id, MediaEvent::Reset))
+                        .map(|slot| slot.id.to_string())
+                        .collect();
+                    self.remember_media(|slot| !kept.iter().any(|id| id == slot));
+                }
+            }
             AppCommand::QuickSave => self.quick_save(),
             AppCommand::QuickLoad => self.quick_load(shell)?,
             AppCommand::SetScale(scale) => self.set_window_scale(shell, scale),
@@ -1044,6 +1143,9 @@ impl<S: UiSystem> HostCore<S> {
         shell: &mut impl Shell,
         path: &Path,
     ) -> Result<Option<String>, UiError> {
+        if !self.may_lose(shell, "Opening a state", |_, _| true) {
+            return Ok(None);
+        }
         if let Err(err) = self.system.load_state_file(&mut self.runner.runtime, path) {
             eprintln!("state: cannot load {}: {err}", path.display());
             return Ok(Some(err));
@@ -1051,6 +1153,7 @@ impl<S: UiSystem> HostCore<S> {
         self.release_all_keys();
         shell.reset_video_history();
         self.refresh_frame()?;
+        self.remember_media(|_| true);
         // A loaded state can carry a different drive layout.
         self.refresh_all_port_drives(shell);
         println!("state: loaded {}", path.display());
@@ -1107,13 +1210,16 @@ impl<S: UiSystem> HostCore<S> {
                 return;
             }
         };
-        write_export(
+        if write_export(
             shell,
             "Export Tape Recording",
             "recording",
             (label, extension),
             &bytes,
-        );
+        ) && let Some(slot) = self.tape_slot()
+        {
+            self.exported.remember(&slot, Some(bytes));
+        }
     }
 
     /// Export the disk in `slot`, with what the machine has written to it, to
@@ -1123,7 +1229,9 @@ impl<S: UiSystem> HostCore<S> {
         self.release_all_keys();
         match self.system.export_disk(&self.runner.runtime, slot) {
             Ok((bytes, extension)) => {
-                write_export(shell, TITLE, "disk", ("Disk image", extension), &bytes);
+                if write_export(shell, TITLE, "disk", ("Disk image", extension), &bytes) {
+                    self.exported.remember(slot, Some(bytes));
+                }
             }
             Err(message) => shell.message(TITLE, Notice::Warning, &message),
         }
@@ -1139,6 +1247,9 @@ impl<S: UiSystem> HostCore<S> {
         let Some(bytes) = self.system.blank_media(slot) else {
             return Ok(());
         };
+        if !self.may_replace(shell, slot) {
+            return Ok(());
+        }
         self.release_all_keys();
         let mut set = MediaSet::new();
         set.push(MediaImage::new(slot.to_owned(), kind, &bytes).writable(true));
@@ -1151,6 +1262,7 @@ impl<S: UiSystem> HostCore<S> {
             self.next_slice_at = Instant::now();
             return Ok(());
         }
+        self.replaced(slot);
         self.refresh_frame()?;
         println!("media: blank in slot \"{slot}\"");
         shell.request_redraw();
@@ -1208,11 +1320,18 @@ impl<S: UiSystem> HostCore<S> {
     /// others. On error the running machine is untouched and the re-read pins the
     /// radio back to the unchanged selection.
     fn set_port_drive(&mut self, shell: &mut impl Shell, device: u8, kind_id: &str) {
+        let slot = format!("drive-{device}");
+        if !self.may_lose(shell, "Changing the drive", |_, id| id == slot) {
+            self.refresh_port_drive(shell, device);
+            return;
+        }
         if let Err(err) = self
             .system
             .set_port_drive(&mut self.runner.runtime, device, kind_id)
         {
             eprintln!("machine: cannot set device {device} drive to {kind_id}: {err}");
+        } else {
+            self.remember_media(|id| id == slot);
         }
         self.refresh_port_drive(shell, device);
     }
@@ -1264,6 +1383,12 @@ impl<S: UiSystem> HostCore<S> {
     /// running machine is untouched and the radio is pinned back to it; only a
     /// genuine emulation error from the refresh frame is fatal.
     fn switch_to_variant(&mut self, shell: &mut impl Shell, variant: &str) -> Result<(), UiError> {
+        if !self.may_lose(shell, "Changing the machine", |_, _| true) {
+            if let Some(current) = self.system.current_variant() {
+                shell.sync_menu(MenuSync::Variant(&current));
+            }
+            return Ok(());
+        }
         let old_picture = self.picture();
         let old_size = (old_picture.width, old_picture.height);
         if let Err(err) = self
@@ -1276,6 +1401,7 @@ impl<S: UiSystem> HostCore<S> {
             }
             return Ok(());
         }
+        self.remember_media(|_| true);
         // Re-pace from the new machine's timing and drop stale input + capture.
         self.recompute_pacing();
         self.release_all_keys();
@@ -1322,6 +1448,20 @@ impl<S: UiSystem> HostCore<S> {
         self.load_media_file(shell, &path, slot, kind)
     }
 
+    /// Ask before new media takes the place of unexported work in `slot`.
+    fn may_replace(&mut self, shell: &mut impl Shell, slot: &str) -> bool {
+        self.may_lose(shell, "Inserting another", |core, id| {
+            id == slot && core.loses(id, MediaEvent::Replace)
+        })
+    }
+
+    /// New media has gone into `slot`.
+    fn replaced(&mut self, slot: &str) {
+        if self.loses(slot, MediaEvent::Replace) {
+            self.remember_media(|id| id == slot);
+        }
+    }
+
     /// Load the file at `path` into `slot`, as File → Open does once a file is
     /// chosen.
     pub(crate) fn load_media_file(
@@ -1331,6 +1471,9 @@ impl<S: UiSystem> HostCore<S> {
         slot: &str,
         kind: MediaKind,
     ) -> Result<(), UiError> {
+        if !self.may_replace(shell, slot) {
+            return Ok(());
+        }
         // A disk that can be exported takes the machine's writes in memory.
         let writable = kind == MediaKind::Disk && self.system.exports_disk(slot);
         if let Err(message) = media_open::load(path, slot, kind, writable, |set| {
@@ -1344,6 +1487,7 @@ impl<S: UiSystem> HostCore<S> {
         }
         // Fresh capture/audio, then one frame so the inserted media shows. Some
         // cartridge machines need a Reset (Machine → Reset) to pick it up.
+        self.replaced(slot);
         self.release_all_keys();
         self.refresh_frame()?;
         println!("media: loaded {} into slot \"{slot}\"", path.display());
@@ -1396,9 +1540,17 @@ impl<S: UiSystem> HostCore<S> {
     /// [`Self::media_transport`]. Only a genuine emulation error from the
     /// refresh frame propagates.
     fn eject_media(&mut self, shell: &mut impl Shell, slot: &str) -> Result<(), UiError> {
+        if !self.may_lose(shell, "Ejecting it", |core, id| {
+            id == slot && core.loses(id, MediaEvent::Eject)
+        }) {
+            return Ok(());
+        }
         if let Err(err) = self.runner.runtime.eject_media(slot) {
             eprintln!("media: eject of slot \"{slot}\" rejected: {err}");
             return Ok(());
+        }
+        if self.loses(slot, MediaEvent::Eject) {
+            self.remember_media(|id| id == slot);
         }
         // Fresh capture/audio, then one frame so the now-empty slot shows.
         self.release_all_keys();
@@ -1774,3 +1926,6 @@ mod native_frame_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod unexported_tests;

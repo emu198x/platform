@@ -25,7 +25,7 @@ pub use crate::menu::{AppCommand, FILTER_OPTIONS, SCALE_OPTIONS, filter_name};
 use crate::{DrivePortInfo, VariantInfo, VideoFilter};
 
 /// Changed whenever a message changes shape.
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 
 /// The largest message either end will read. A frame is a few hundred
 /// kilobytes; this only stops a corrupt length from allocating gigabytes.
@@ -183,6 +183,13 @@ pub enum ToWindow {
         level: Level,
         text: String,
     },
+    /// Ask a question with a Cancel button and one labelled `accept`; the
+    /// window answers with [`FromWindow::Confirmed`].
+    Confirm {
+        title: String,
+        text: String,
+        accept: String,
+    },
     /// The session is over: close the window and exit.
     Close,
 }
@@ -219,7 +226,12 @@ pub enum FromWindow {
     Command(AppCommand),
     FileChosen(Option<PathBuf>),
     MessageClosed,
-    /// The user closed the window.
+    /// The answer to [`ToWindow::Confirm`]: `true` for its accept button.
+    Confirmed(bool),
+    /// The user asked to close the window. It stays open until
+    /// [`ToWindow::Close`].
+    CloseRequested,
+    /// The window has closed.
     Closed,
 }
 

@@ -31,6 +31,7 @@ mod overlay;
 mod quick_load;
 #[cfg(target_os = "linux")]
 mod remote_window;
+mod unexported;
 pub mod window_protocol;
 
 use std::borrow::Cow;
@@ -63,6 +64,7 @@ pub use emu198x_shell::{
     AxisInputMap, AxisTarget, ButtonInputMap, ButtonTarget, HostAxis, HostControl, PlayerInputMap,
 };
 pub use keyboard::KeywordModifier;
+pub use unexported::MediaEvent;
 pub use winit::event::MouseButton;
 pub use winit::keyboard::KeyCode;
 
@@ -411,6 +413,13 @@ pub trait UiSystem {
         false
     }
 
+    /// Whether the machine still holds what was saved in `slot` after `event`.
+    /// The window asks before an event loses a tape or disk that has not been
+    /// exported, so the default, `false`, can only ask too often.
+    fn keeps_media(&self, _slot: &str, _event: MediaEvent) -> bool {
+        false
+    }
+
     /// The disk in `slot` as it stands, with the file extension that suits it.
     /// Called only when [`Self::exports_disk`] is true.
     fn export_disk(
@@ -614,6 +623,30 @@ impl Shell for WinitShell<'_> {
             })
             .set_description(text)
             .show();
+    }
+
+    /// The plain Linux window has no menu bar, and its dialogs need a helper
+    /// program that may be missing. A question nobody can answer would keep
+    /// the window open for good, so there it only prints a warning.
+    #[cfg(target_os = "linux")]
+    fn confirm(&mut self, title: &str, text: &str, _accept: &str) -> bool {
+        eprintln!("{title}: {text}");
+        true
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn confirm(&mut self, title: &str, text: &str, accept: &str) -> bool {
+        let accept = accept.to_owned();
+        rfd::MessageDialog::new()
+            .set_title(title)
+            .set_level(rfd::MessageLevel::Warning)
+            .set_description(text)
+            .set_buttons(rfd::MessageButtons::OkCancelCustom(
+                accept.clone(),
+                "Cancel".to_owned(),
+            ))
+            .show()
+            == rfd::MessageDialogResult::Custom(accept)
     }
 }
 
@@ -833,6 +866,9 @@ impl<S: UiSystem> ApplicationHandler for App<S> {
             Ok(Wake::At(at)) => event_loop.set_control_flow(ControlFlow::WaitUntil(at)),
             Err(err) => self.fail(event_loop, err),
         }
+        if self.core.quit_requested() {
+            event_loop.exit();
+        }
         self.sync_host_cursor();
     }
 }
@@ -853,7 +889,10 @@ impl<S: UiSystem> App<S> {
 
     fn handle_window_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            // Asks first if a tape or disk has not been exported.
+            WindowEvent::CloseRequested => {
+                let _ = self.command_tx.send(AppCommand::Quit);
+            }
             WindowEvent::ModifiersChanged(modifiers) => {
                 self.core.modifiers_changed(modifiers.state());
             }

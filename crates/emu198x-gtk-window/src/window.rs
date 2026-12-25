@@ -195,6 +195,11 @@ impl Window {
                 shared,
             ),
             ToWindow::Message { title, level, text } => self.message(&title, level, &text),
+            ToWindow::Confirm {
+                title,
+                text,
+                accept,
+            } => self.confirm(&title, &text, &accept),
             ToWindow::Close => self.quit(),
         }
     }
@@ -308,6 +313,34 @@ impl Window {
         dialog.present();
     }
 
+    /// Ask a question; the answer goes back as [`FromWindow::Confirmed`].
+    /// Closing the box any other way counts as Cancel.
+    fn confirm(&self, title: &str, text: &str, accept: &str) {
+        let dialog = gtk4::MessageDialog::new(
+            Some(&self.window),
+            gtk4::DialogFlags::MODAL,
+            gtk4::MessageType::Warning,
+            gtk4::ButtonsType::None,
+            title,
+        );
+        dialog.set_secondary_text(Some(text));
+        dialog.add_button("Cancel", gtk4::ResponseType::Cancel);
+        dialog.add_button(accept, gtk4::ResponseType::Accept);
+        dialog.set_default_response(gtk4::ResponseType::Cancel);
+        let out = self.out.clone();
+        let answered = RefCell::new(false);
+        dialog.connect_response(move |dialog, response| {
+            // Closing the box sends a second response.
+            if !answered.replace(true) {
+                out.send(&FromWindow::Confirmed(
+                    response == gtk4::ResponseType::Accept,
+                ));
+                dialog.close();
+            }
+        });
+        dialog.present();
+    }
+
     /// Show `frame` in the picture widget.
     fn present(&mut self, frame: &CapturedFrame, settings: FrameSettings) {
         let profile = PresentationProfile {
@@ -399,12 +432,11 @@ fn open(
     }));
     connect_input(&window, &screen, &shared);
     {
-        let app = app.clone();
         let out = out.clone();
         window.connect_close_request(move |_| {
-            out.send(&FromWindow::Closed);
-            app.quit();
-            glib::Propagation::Proceed
+            // The machine may ask about unexported work before it agrees.
+            out.send(&FromWindow::CloseRequested);
+            glib::Propagation::Stop
         });
     }
     WINDOW.with_borrow_mut(|slot| *slot = Some(shared));

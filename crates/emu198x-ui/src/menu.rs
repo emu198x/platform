@@ -32,6 +32,8 @@ use emu198x_native_video::VideoFilter;
 use emu198x_shell::commands::expect_command;
 use emu198x_shell::{MediaKind, MediaSlot, MediaTransportAction};
 #[cfg(not(target_os = "linux"))]
+use muda::accelerator::{Accelerator, Code, Modifiers};
+#[cfg(not(target_os = "linux"))]
 use muda::{AboutMetadata, CheckMenuItem, Menu, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 use winit::window::Window;
 
@@ -93,6 +95,9 @@ pub const FILTER_OPTIONS: &[VideoFilter] = &[
 /// these (see `crate::window_protocol`).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AppCommand {
+    /// End the session (menu Quit, or closing the window), asking first if a
+    /// tape or disk has not been exported.
+    Quit,
     /// Hard-reset the machine (menu Machine → Reset, or Cmd/Ctrl+Shift+R).
     Reset,
     /// Quick-save to the machine's slot (menu State → Save, or Cmd/Ctrl+S).
@@ -163,6 +168,7 @@ impl AppCommand {
     #[must_use]
     pub const fn catalogue_id(&self) -> &'static str {
         match self {
+            Self::Quit => "app.quit",
             Self::Reset => "machine.reset",
             Self::QuickSave => "state.quick-save",
             Self::QuickLoad => "state.quick-load",
@@ -192,9 +198,9 @@ impl AppCommand {
 }
 
 /// Catalogue ids the native menu provides itself, not through an
-/// [`AppCommand`]: the predefined About and Quit items.
+/// [`AppCommand`]: the predefined About item.
 #[cfg(test)]
-pub const MENU_PREDEFINED: &[&str] = &["app.about", "app.quit"];
+pub const MENU_PREDEFINED: &[&str] = &["app.about"];
 
 /// The filter's name, which fills the catalogue's `view.filter` label.
 pub fn filter_name(filter: VideoFilter) -> &'static str {
@@ -266,6 +272,14 @@ impl AppMenu {
             ..AboutMetadata::default()
         };
         let app_menu = Submenu::new(title, true);
+        // Not the predefined item: that ends the process at once, with no
+        // chance to ask about a tape or disk that has not been exported.
+        let quit = MenuItem::new(
+            expect_command("app.quit").label,
+            true,
+            cfg!(target_os = "macos").then(|| Accelerator::new(Modifiers::META, Code::KeyQ)),
+        );
+        action_map.insert(quit.id().clone(), AppCommand::Quit);
         app_menu
             .append_items(&[
                 &PredefinedMenuItem::about(Some("About"), Some(about)),
@@ -274,7 +288,7 @@ impl AppMenu {
                 &PredefinedMenuItem::hide_others(None),
                 &PredefinedMenuItem::show_all(None),
                 &PredefinedMenuItem::separator(),
-                &PredefinedMenuItem::quit(None),
+                &quit,
             ])
             .expect("append app menu");
 
@@ -697,6 +711,7 @@ mod tests {
             AppCommand::ExportDisk {
                 slot: Cow::Borrowed("drive-8"),
             },
+            AppCommand::Quit,
             AppCommand::SwitchVariant(Cow::Borrowed("zx-48k")),
             AppCommand::SetPortDrive {
                 device: 8,

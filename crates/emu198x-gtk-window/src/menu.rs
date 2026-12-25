@@ -104,14 +104,10 @@ pub(crate) fn build(
     quit.append_item(&command_item("app.quit", "app.quit"));
     file.append_section(None, &quit);
     let quit_action = gio::SimpleAction::new("quit", None);
-    let quit_app = app.downgrade();
     let quit_out = commands.clone();
     quit_action.connect_activate(move |_, _| {
         // The same as closing the window: the machine binary ends the session.
-        quit_out.send(&FromWindow::Closed);
-        if let Some(app) = quit_app.upgrade() {
-            app.quit();
-        }
+        quit_out.send(&FromWindow::CloseRequested);
     });
     app.add_action(&quit_action);
     bar.append_submenu(Some("File"), &file);

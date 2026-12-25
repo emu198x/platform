@@ -185,6 +185,9 @@ fn drive<S: UiSystem>(
             return Ok(());
         }
         wake = core.tick(shell)?;
+        if core.quit_requested() {
+            return Ok(());
+        }
         if std::mem::take(&mut shell.redraw) {
             send_frame(core, shell);
         }
@@ -219,11 +222,15 @@ fn handle_event<S: UiSystem>(
         FromWindow::Command(command) => {
             let _ = commands.send(command);
         }
+        FromWindow::CloseRequested => {
+            let _ = commands.send(AppCommand::Quit);
+        }
         FromWindow::Closed => shell.closed = true,
         // Replies arrive only while a dialog is waiting for them, and the
         // handshake is over.
         FromWindow::FileChosen(_)
         | FromWindow::MessageClosed
+        | FromWindow::Confirmed(_)
         | FromWindow::Ready
         | FromWindow::Incompatible { .. } => {}
     }
@@ -470,6 +477,21 @@ impl Shell for RemoteShell {
         if self.send(&request) {
             self.wait_for(|event| (*event == FromWindow::MessageClosed).then_some(()));
         }
+    }
+
+    fn confirm(&mut self, title: &str, text: &str, accept: &str) -> bool {
+        let request = ToWindow::Confirm {
+            title: title.to_owned(),
+            text: text.to_owned(),
+            accept: accept.to_owned(),
+        };
+        self.send(&request)
+            && self
+                .wait_for(|event| match event {
+                    FromWindow::Confirmed(agreed) => Some(*agreed),
+                    _ => None,
+                })
+                .unwrap_or(false)
     }
 }
 
