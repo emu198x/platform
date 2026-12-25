@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.49.0](https://github.com/emu198x/platform/compare/emu198x-ui-v0.48.7...emu198x-ui-v0.49.0) - 2026-12-25
+
+### Added
+
+- *(ui)* insert blank media and export disks from the window
+
 ## [0.48.7](https://github.com/emu198x/platform/compare/emu198x-ui-v0.48.6...emu198x-ui-v0.48.7) - 2026-12-24
 
 ### Dependencies

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.61.15](https://github.com/emu198x/platform/compare/emu198x-gtk-window-v0.61.14...emu198x-gtk-window-v0.61.15) - 2026-12-25
+
+### Added
+
+- *(ui)* insert blank media and export disks from the window
+
 ## [0.61.14](https://github.com/emu198x/platform/compare/emu198x-gtk-window-v0.61.13...emu198x-gtk-window-v0.61.14) - 2026-12-24
 
 ### Dependencies
