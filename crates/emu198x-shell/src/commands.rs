@@ -50,6 +50,10 @@ pub enum Availability {
     HostKeyboard,
     /// The machine can open a state or snapshot file itself.
     StateFile,
+    /// The slot can take a blank tape or disk to save on.
+    BlankMedia,
+    /// The slot holds a disk the machine can write, and hand back.
+    DiskExport,
 }
 
 /// The value a parameterised command takes.
@@ -181,6 +185,24 @@ pub const CATALOGUE: &[CommandSpec] = &[
         needs: Availability::MediaSlot,
         param: Some(CommandParam::MediaSlot),
         mcp_verb: None,
+    },
+    CommandSpec {
+        id: "media.blank",
+        label: "Insert Blank in {}",
+        group: CommandGroup::File,
+        shortcut: None,
+        needs: Availability::BlankMedia,
+        param: Some(CommandParam::MediaSlot),
+        mcp_verb: None,
+    },
+    CommandSpec {
+        id: "media.disk.export",
+        label: "Export {}…",
+        group: CommandGroup::File,
+        shortcut: None,
+        needs: Availability::DiskExport,
+        param: Some(CommandParam::MediaSlot),
+        mcp_verb: Some("export_media"),
     },
     CommandSpec {
         id: "state.open",

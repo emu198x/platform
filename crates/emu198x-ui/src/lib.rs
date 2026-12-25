@@ -40,7 +40,7 @@ use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use host_core::{FileFilter, HostCore, MenuSync, Notice, Runner, Shell, Wake};
-use menu::{AppCommand, AppMenu};
+use menu::{AppCommand, AppMenu, SlotSaving};
 
 use emu198x_native_video::{VideoPresenterError, WgpuVideoPresenter};
 use emu198x_shell::{CapturedFrame, MachineCore, MachineError, MachineTime, PixelFormat};
@@ -398,6 +398,29 @@ pub trait UiSystem {
         Err("Tape recording export is not available for this system.".to_owned())
     }
 
+    /// The image to insert when the user asks for a blank tape or disk in
+    /// `slot`: empty for a tape, a formatted disk for a drive. `None` (the
+    /// default) hides the command.
+    fn blank_media(&self, _slot: &str) -> Option<Vec<u8>> {
+        None
+    }
+
+    /// Whether the disk in `slot` can be exported. Disks opened in such a slot
+    /// are writable in memory; the file they came from is never changed.
+    fn exports_disk(&self, _slot: &str) -> bool {
+        false
+    }
+
+    /// The disk in `slot` as it stands, with the file extension that suits it.
+    /// Called only when [`Self::exports_disk`] is true.
+    fn export_disk(
+        &self,
+        _runtime: &Self::Runtime,
+        _slot: &str,
+    ) -> Result<(Vec<u8>, &'static str), String> {
+        Err("Disk export is not available for this system.".to_owned())
+    }
+
     /// File-picker filter for "Open State…", as `(label, extensions)`. `Some`
     /// adds a File → Open State… item (loading an arbitrary state/snapshot file,
     /// distinct from the fixed-slot quick-save); `None` (default) hides it. This
@@ -601,6 +624,7 @@ impl<S: UiSystem> App<S> {
         let variants = system.variants();
         let current_variant = system.current_variant();
         let drive_ports = system.drive_ports(runtime);
+        let saving = SlotSaving::for_slots(system, &runtime.profile().media_slots);
         let app_menu = AppMenu::new(
             &system.window_title(),
             core.scale,
@@ -611,6 +635,7 @@ impl<S: UiSystem> App<S> {
                 current_variant: current_variant.as_deref(),
                 drive_ports: &drive_ports,
                 host_keyboard: system.supports_host_keyboard(),
+                saving: &saving,
             },
             system.state_open_filter().is_some(),
             system.tape_export_filter().is_some(),

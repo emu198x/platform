@@ -45,6 +45,18 @@ pub(crate) fn build(
                 Some(&expect_command("media.eject").label_for(&slot.display_name)),
                 Some(&detailed("app.eject", &slot.id)),
             );
+            if slot.blank {
+                slots.append(
+                    Some(&expect_command("media.blank").label_for(&slot.display_name)),
+                    Some(&detailed("app.insert-blank", &slot.id)),
+                );
+            }
+            if slot.export {
+                slots.append(
+                    Some(&expect_command("media.disk.export").label_for(&slot.display_name)),
+                    Some(&detailed("app.export-disk", &slot.id)),
+                );
+            }
         }
         file.append_section(None, &slots);
         let kinds: Vec<(Cow<'static, str>, MediaKind)> = machine
@@ -52,6 +64,21 @@ pub(crate) fn build(
             .iter()
             .map(|slot| (Cow::Owned(slot.id.clone()), slot.kind))
             .collect();
+        let blanks = kinds.clone();
+        add_string_action(app, "insert-blank", commands, move |slot| {
+            blanks
+                .iter()
+                .find(|(id, _)| id == slot)
+                .map(|(id, kind)| AppCommand::InsertBlank {
+                    slot: id.clone(),
+                    kind: *kind,
+                })
+        });
+        add_string_action(app, "export-disk", commands, |slot| {
+            Some(AppCommand::ExportDisk {
+                slot: Cow::Owned(slot.to_owned()),
+            })
+        });
         add_string_action(app, "open-media", commands, move |slot| {
             kinds
                 .iter()
