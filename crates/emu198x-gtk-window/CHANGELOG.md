@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.62.0](https://github.com/emu198x/platform/compare/emu198x-gtk-window-v0.61.15...emu198x-gtk-window-v0.62.0) - 2026-12-25
+
+### Added
+
+- *(ui)* [**breaking**] ask before losing a tape or disk that isn't exported
+
 ## [0.61.15](https://github.com/emu198x/platform/compare/emu198x-gtk-window-v0.61.14...emu198x-gtk-window-v0.61.15) - 2026-12-25
 
 ### Added

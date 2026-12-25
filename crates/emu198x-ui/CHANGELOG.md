@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.50.0](https://github.com/emu198x/platform/compare/emu198x-ui-v0.49.0...emu198x-ui-v0.50.0) - 2026-12-25
+
+### Added
+
+- *(ui)* [**breaking**] ask before losing a tape or disk that isn't exported
+
 ## [0.49.0](https://github.com/emu198x/platform/compare/emu198x-ui-v0.48.7...emu198x-ui-v0.49.0) - 2026-12-25
 
 ### Added
