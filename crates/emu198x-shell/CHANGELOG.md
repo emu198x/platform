@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.45.6](https://github.com/emu198x/platform/compare/emu198x-shell-v0.45.5...emu198x-shell-v0.45.6) - 2026-12-25
+
+### Added
+
+- *(ui)* insert blank media and export disks from the window
+
 ## [0.45.5](https://github.com/emu198x/platform/compare/emu198x-shell-v0.45.4...emu198x-shell-v0.45.5) - 2026-12-24
 
 ### Added
