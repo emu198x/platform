@@ -549,8 +549,8 @@ impl<S: UiSystem> HostCore<S> {
             self.next_slice_at += elapsed;
             ran += 1;
         }
-        if ran == max_slices && Instant::now() >= self.next_slice_at {
-            self.next_slice_at = Instant::now() + self.slice_duration;
+        if ran == max_slices {
+            self.next_slice_at = next_slice_after_burst(self.next_slice_at, Instant::now());
         }
         Ok(frame_completed)
     }
@@ -1633,6 +1633,15 @@ impl<S: UiSystem> HostCore<S> {
     }
 }
 
+/// When to run next after as many slices as one turn allows.
+///
+/// A machine that is still late gives up the time it lost, so that it doesn't
+/// run ever longer bursts, but carries on at once. Waiting here as well would
+/// leave a host that is only just too slow idle for part of every burst.
+fn next_slice_after_burst(due: Instant, now: Instant) -> Instant {
+    due.max(now)
+}
+
 /// Wall-clock pacing derives from the same authoritative clock as execution.
 fn clock_duration(ticks: u64, rate: emu198x_shell::ClockRate) -> Result<Duration, UiError> {
     let invalid = || emu198x_shell::MachineError::Host {
@@ -1797,6 +1806,20 @@ fn frame_position(picture: PictureArea, (x, y): (f64, f64), window: (u32, u32)) 
 #[cfg(test)]
 mod native_frame_tests {
     use super::*;
+
+    #[test]
+    fn a_late_machine_drops_its_backlog_without_waiting() {
+        let now = Instant::now();
+        let slice = Duration::from_millis(20);
+
+        assert_eq!(next_slice_after_burst(now - 3 * slice, now), now);
+        assert_eq!(next_slice_after_burst(now, now), now);
+        // One that caught up keeps its own beat.
+        assert_eq!(
+            next_slice_after_burst(now + slice / 4, now),
+            now + slice / 4
+        );
+    }
 
     #[test]
     fn the_cursor_lands_on_the_framebuffer_pixel_under_it() {
