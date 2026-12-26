@@ -660,7 +660,9 @@ impl Shell for WinitShell<'_> {
 }
 
 impl<S: UiSystem> App<S> {
-    fn new(core: HostCore<S>, video: VideoFilter, fullscreen: bool) -> Self {
+    fn new(mut core: HostCore<S>, video: VideoFilter, fullscreen: bool) -> Self {
+        // The picture thread does the slow part.
+        core.shows_every_frame = true;
         let system = &core.system;
         let runtime = &core.runner.runtime;
         let variants = system.variants();
