@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.50.2](https://github.com/emu198x/platform/compare/emu198x-ui-v0.50.1...emu198x-ui-v0.50.2) - 2026-12-26
+
+### Fixed
+
+- *(ui)* show the frames a late machine catches up on
+
+### Performance
+
+- *(ui)* show pictures on their own thread
+
 ## [0.50.1](https://github.com/emu198x/platform/compare/emu198x-ui-v0.50.0...emu198x-ui-v0.50.1) - 2026-12-26
 
 ### Fixed
