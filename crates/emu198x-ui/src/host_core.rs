@@ -217,6 +217,9 @@ pub(crate) struct HostCore<S: UiSystem> {
     slice_ticks: u64,
     slice_duration: Duration,
     next_slice_at: Instant,
+    /// Whether the window can show each frame without holding up the next,
+    /// so that a late machine shows the frames it catches up on.
+    pub(crate) shows_every_frame: bool,
     pending_inputs: Vec<InputEvent>,
     pressed_keys: HashMap<KeyCode, HostControl>,
     held_target_keys: keyboard::HeldKeys,
@@ -286,6 +289,7 @@ impl<S: UiSystem> HostCore<S> {
             slice_ticks,
             slice_duration,
             next_slice_at: Instant::now(),
+            shows_every_frame: false,
             pending_inputs: Vec::new(),
             pressed_keys: HashMap::new(),
             held_target_keys: keyboard::HeldKeys::default(),
@@ -548,8 +552,17 @@ impl<S: UiSystem> HostCore<S> {
             };
             self.next_slice_at += elapsed;
             ran += 1;
+            if completed && self.shows_every_frame {
+                break;
+            }
         }
-        if ran == max_slices {
+        if self.shows_every_frame {
+            self.next_slice_at = next_slice_within_backlog(
+                self.next_slice_at,
+                Instant::now(),
+                self.slice_duration * max_slices,
+            );
+        } else if ran == max_slices {
             self.next_slice_at = next_slice_after_burst(self.next_slice_at, Instant::now());
         }
         Ok(frame_completed)
@@ -1642,6 +1655,19 @@ fn next_slice_after_burst(due: Instant, now: Instant) -> Instant {
     due.max(now)
 }
 
+/// When to run next in a window that shows every frame, and so runs only one
+/// a turn.
+///
+/// A late machine may catch up over the turns that follow, until it is more
+/// than `backlog` behind. It then gives up the time it lost.
+fn next_slice_within_backlog(due: Instant, now: Instant, backlog: Duration) -> Instant {
+    if now.saturating_duration_since(due) > backlog {
+        now
+    } else {
+        due
+    }
+}
+
 /// Wall-clock pacing derives from the same authoritative clock as execution.
 fn clock_duration(ticks: u64, rate: emu198x_shell::ClockRate) -> Result<Duration, UiError> {
     let invalid = || emu198x_shell::MachineError::Host {
@@ -1819,6 +1845,21 @@ mod native_frame_tests {
             next_slice_after_burst(now + slice / 4, now),
             now + slice / 4
         );
+    }
+
+    #[test]
+    fn a_window_that_shows_every_frame_catches_up_over_several() {
+        let due = Instant::now();
+        let slice = Duration::from_millis(20);
+        let backlog = 4 * slice;
+
+        assert_eq!(
+            next_slice_within_backlog(due + slice, due, backlog),
+            due + slice
+        );
+        assert_eq!(next_slice_within_backlog(due, due + backlog, backlog), due);
+        let late = due + backlog + slice;
+        assert_eq!(next_slice_within_backlog(due, late, backlog), late);
     }
 
     #[test]
