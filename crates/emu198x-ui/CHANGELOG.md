@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.50.1](https://github.com/emu198x/platform/compare/emu198x-ui-v0.50.0...emu198x-ui-v0.50.1) - 2026-12-26
+
+### Fixed
+
+- *(ui)* stop a machine that falls behind from losing more time
+
 ## [0.50.0](https://github.com/emu198x/platform/compare/emu198x-ui-v0.49.0...emu198x-ui-v0.50.0) - 2026-12-25
 
 ### Added
