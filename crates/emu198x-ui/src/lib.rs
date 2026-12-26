@@ -28,6 +28,7 @@ mod media_drop;
 mod media_open;
 mod menu;
 mod overlay;
+mod picture_thread;
 mod quick_load;
 #[cfg(target_os = "linux")]
 mod remote_window;
@@ -38,10 +39,11 @@ use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use host_core::{FileFilter, HostCore, MenuSync, Notice, Runner, Shell, Wake};
 use menu::{AppCommand, AppMenu, SlotSaving};
+use picture_thread::{Picture, PictureThread};
 
 use emu198x_native_video::{VideoPresenterError, WgpuVideoPresenter};
 use emu198x_shell::{CapturedFrame, MachineCore, MachineError, MachineTime, PixelFormat};
@@ -520,8 +522,7 @@ struct App<S: UiSystem> {
     start_fullscreen: bool,
     fullscreen_key: FullscreenKey,
     window: Option<Arc<Window>>,
-    video: Option<WgpuVideoPresenter>,
-    frame_stats: Option<frame_stats::FrameStats>,
+    video: Option<PictureThread>,
     fatal_error: Option<UiError>,
     /// Native menu bar (no-op stub on Linux). Owns the muda menu tree.
     app_menu: AppMenu,
@@ -538,8 +539,14 @@ struct App<S: UiSystem> {
 /// The winit window, presenter and menu, lent to the core as its [`Shell`].
 struct WinitShell<'a> {
     window: Option<&'a Arc<Window>>,
-    video: &'a mut Option<WgpuVideoPresenter>,
+    video: &'a mut Option<PictureThread>,
     menu: &'a AppMenu,
+}
+
+/// Open the window's surface and start showing pictures on it.
+fn open_video(window: &Arc<Window>, width: u32, height: u32) -> Result<PictureThread, UiError> {
+    let presenter = WgpuVideoPresenter::new(window.clone(), width, height)?;
+    PictureThread::new(presenter).map_err(|err| UiError::Host(err.to_string()))
 }
 
 impl Shell for WinitShell<'_> {
@@ -563,14 +570,16 @@ impl Shell for WinitShell<'_> {
 
     fn framebuffer_resized(&mut self, width: u32, height: u32) -> Result<(), UiError> {
         if let Some(window) = self.window {
-            *self.video = Some(WgpuVideoPresenter::new(window.clone(), width, height)?);
+            // Close the old surface before opening another on the same window.
+            *self.video = None;
+            *self.video = Some(open_video(window, width, height)?);
         }
         Ok(())
     }
 
     fn reset_video_history(&mut self) {
-        if let Some(video) = self.video.as_mut() {
-            video.reset_temporal_history();
+        if let Some(video) = self.video.as_ref() {
+            video.discard_waiting(WgpuVideoPresenter::reset_temporal_history);
         }
     }
 
@@ -680,7 +689,6 @@ impl<S: UiSystem> App<S> {
             fullscreen_key: FullscreenKey::default(),
             window: None,
             video: None,
-            frame_stats: std::env::var_os("EMU198X_FRAME_STATS").map(|_| Default::default()),
             fatal_error: None,
             app_menu,
             menu_installed: false,
@@ -737,7 +745,7 @@ impl<S: UiSystem> App<S> {
         }
         icon::show_in_dock();
         let picture = self.core.picture();
-        let video = WgpuVideoPresenter::new(window.clone(), picture.width, picture.height)?;
+        let video = open_video(&window, picture.width, picture.height)?;
         self.window = Some(window);
         self.video = Some(video);
         self.core.restart_pacing();
@@ -772,10 +780,14 @@ impl<S: UiSystem> App<S> {
                 palette: None,
                 pixels,
             };
-            if let Some(video) = self.video.as_mut() {
+            if let Some(video) = self.video.as_ref() {
                 let mut profile = core.presentation;
                 profile.filter = VideoFilter::Raw;
-                video.present(&frame, &profile)?;
+                video.show(Picture {
+                    frame,
+                    profile,
+                    expected: None,
+                });
             }
             return Ok(());
         }
@@ -783,31 +795,20 @@ impl<S: UiSystem> App<S> {
         if let Some(fallback) = core.settle_presentation() {
             self.app_menu.set_current_filter(fallback);
         }
-        let (Some(frame), Some(video)) = (core.runner.frame(), self.video.as_mut()) else {
+        let (Some(frame), Some(video)) = (core.runner.frame(), self.video.as_ref()) else {
             return Ok(());
         };
-        let started = Instant::now();
-        let presented =
-            video.present_with_status(&frame.cropped(core.picture()), &core.presentation)?;
-        if let Some(stats) = self.frame_stats.as_mut() {
-            if !presented {
-                stats.suspend();
-                return Ok(());
-            }
-            stats.observe(
-                frame.timestamp,
-                core.presentation.clock_hz,
-                core.presentation.filter,
-                started.elapsed(),
-                core.system.frame_duration(&core.runner.runtime),
-            );
-        }
+        video.show(Picture {
+            frame: frame.cropped(core.picture()).into_owned(),
+            profile: core.presentation,
+            expected: Some(core.system.frame_duration(&core.runner.runtime)),
+        });
         Ok(())
     }
 
     fn resize_surface(&mut self, width: u32, height: u32) {
-        if let Some(video) = self.video.as_mut() {
-            video.resize_surface(width, height);
+        if let Some(video) = self.video.as_ref() {
+            video.with_presenter(|presenter| presenter.resize_surface(width, height));
         }
     }
 }
@@ -859,6 +860,10 @@ impl<S: UiSystem> ApplicationHandler for App<S> {
             if let Some(command) = self.app_menu.command_for(&event.id) {
                 let _ = self.command_tx.send(command);
             }
+        }
+        if let Some(err) = self.video.as_ref().and_then(PictureThread::take_error) {
+            self.fail(event_loop, err.into());
+            return;
         }
         let (core, mut shell) = self.split();
         match core.tick(&mut shell) {
