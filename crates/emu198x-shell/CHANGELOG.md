@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.45.7](https://github.com/emu198x/platform/compare/emu198x-shell-v0.45.6...emu198x-shell-v0.45.7) - 2026-12-26
+
+### Performance
+
+- *(shell)* trim a picture's edges a row at a time
+
 ## [0.45.6](https://github.com/emu198x/platform/compare/emu198x-shell-v0.45.5...emu198x-shell-v0.45.6) - 2026-12-25
 
 ### Added
