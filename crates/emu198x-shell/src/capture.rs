@@ -77,15 +77,18 @@ pub struct CapturedSignal {
 /// The samples of `area` from rows `width` pixels long, `per_pixel` samples to
 /// a pixel. The area must lie within them.
 fn crop_rows<T: Copy>(samples: &[T], width: u32, per_pixel: usize, area: PictureArea) -> Vec<T> {
-    let from = area.x as usize * per_pixel;
-    let length = area.width as usize * per_pixel;
-    samples
-        .chunks_exact(width as usize * per_pixel)
+    let row = width as usize * per_pixel;
+    let start = area.x as usize * per_pixel;
+    let kept = area.width as usize * per_pixel;
+    let mut cropped = Vec::with_capacity(kept * area.height as usize);
+    for row in samples
+        .chunks_exact(row)
         .skip(area.y as usize)
         .take(area.height as usize)
-        .flat_map(|row| &row[from..from + length])
-        .copied()
-        .collect()
+    {
+        cropped.extend_from_slice(&row[start..start + kept]);
+    }
+    cropped
 }
 
 /// Owned copy of one emitted frame.
