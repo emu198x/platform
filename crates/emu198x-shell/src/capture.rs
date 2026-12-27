@@ -195,35 +195,11 @@ impl CapturedFrame {
     /// Returns an error if the raw frame payload is malformed or if an indexed
     /// frame references palette data that is missing or out of range.
     pub fn rgba_pixels(&self) -> Result<Vec<u8>, CaptureError> {
-        let pixel_count = usize::try_from(self.width)
-            .ok()
-            .and_then(|width| {
-                usize::try_from(self.height)
-                    .ok()
-                    .map(|height| width * height)
-            })
-            .ok_or(CaptureError::InvalidFrameData {
-                format: self.format,
-                width: self.width,
-                height: self.height,
-                expected: usize::MAX,
-                actual: self.pixels.len(),
-            })?;
-
+        self.validate_length()?;
         match self.format {
             PixelFormat::Indexed8 => {
-                if self.pixels.len() != pixel_count {
-                    return Err(CaptureError::InvalidFrameData {
-                        format: self.format,
-                        width: self.width,
-                        height: self.height,
-                        expected: pixel_count,
-                        actual: self.pixels.len(),
-                    });
-                }
-
                 let palette = self.palette.as_ref().ok_or(CaptureError::MissingPalette)?;
-                let mut rgba = Vec::with_capacity(pixel_count * 4);
+                let mut rgba = Vec::with_capacity(self.pixels.len() * 4);
                 for &index in &self.pixels {
                     let entry =
                         palette
@@ -236,20 +212,28 @@ impl CapturedFrame {
                 }
                 Ok(rgba)
             }
-            PixelFormat::Rgba8888 => {
-                let expected = pixel_count * 4;
-                if self.pixels.len() != expected {
-                    return Err(CaptureError::InvalidFrameData {
-                        format: self.format,
-                        width: self.width,
-                        height: self.height,
-                        expected,
-                        actual: self.pixels.len(),
-                    });
-                }
-                Ok(self.pixels.clone())
-            }
+            PixelFormat::Rgba8888 => Ok(self.pixels.clone()),
         }
+    }
+
+    fn validate_length(&self) -> Result<(), CaptureError> {
+        let stride = match self.format {
+            PixelFormat::Indexed8 => 1,
+            PixelFormat::Rgba8888 => 4,
+        };
+        let expected = (self.width as usize)
+            .checked_mul(self.height as usize)
+            .and_then(|n| n.checked_mul(stride));
+        if expected != Some(self.pixels.len()) {
+            return Err(CaptureError::InvalidFrameData {
+                format: self.format,
+                width: self.width,
+                height: self.height,
+                expected: expected.unwrap_or(usize::MAX),
+                actual: self.pixels.len(),
+            });
+        }
+        Ok(())
     }
 
     /// The colour every pixel holds, when the whole frame holds one colour.
@@ -268,16 +252,44 @@ impl CapturedFrame {
     /// Returns an error if the frame's pixel data does not match its
     /// declared format and dimensions.
     pub fn uniform_colour(&self) -> Result<Option<u32>, CaptureError> {
-        let rgba = self.rgba_pixels()?;
-        let Some(first) = rgba.get(0..4) else {
-            return Ok(None);
+        self.validate_length()?;
+        let colour = match self.format {
+            PixelFormat::Rgba8888 => {
+                let pixels = self.pixels.as_chunks::<4>().0;
+                let Some((first, rest)) = pixels.split_first() else {
+                    return Ok(None);
+                };
+                // Every adjacent pair must match. Slice equality allows a bulk comparison.
+                (pixels[..rest.len()] == *rest).then(|| u32::from_be_bytes(*first))
+            }
+            PixelFormat::Indexed8 => {
+                let palette = self
+                    .palette
+                    .as_deref()
+                    .ok_or(CaptureError::MissingPalette)?;
+                // A later invalid index takes precedence over a colour difference.
+                if palette.len() < 256
+                    && let Some(&index) = self
+                        .pixels
+                        .iter()
+                        .find(|&&i| usize::from(i) >= palette.len())
+                {
+                    return Err(CaptureError::InvalidPaletteIndex {
+                        index,
+                        palette_len: palette.len(),
+                    });
+                }
+                let Some((&index, rest)) = self.pixels.split_first() else {
+                    return Ok(None);
+                };
+                let first = palette[usize::from(index)];
+                rest.iter()
+                    .all(|&i| palette[usize::from(i)] == first)
+                    .then_some(first)
+            }
         };
-        if rgba.as_chunks::<4>().0.iter().any(|pixel| pixel != first) {
-            return Ok(None);
-        }
-        Ok(Some(u32::from_be_bytes([
-            first[3], first[0], first[1], first[2],
-        ])))
+        // Both sources store RRGGBBAA. The reporting API returns AARRGGBB.
+        Ok(colour.map(|rgba| rgba.rotate_right(8)))
     }
 
     /// Whether this frame shows anything at all — at least one pixel
@@ -641,6 +653,63 @@ mod tests {
             palette,
             pixels,
         })
+    }
+
+    #[test]
+    fn direct_scan_matches_decoded_pixels() {
+        let palette = [0x1234_5678, 0x1234_5678, 0x1234_5679];
+        for bits in 0..256 {
+            let pixels = [0, 2, 4, 6].map(|shift| ((bits >> shift) & 3) as u8);
+            let f = frame(PixelFormat::Indexed8, 4, 1, Some(&palette), &pixels);
+            match f.rgba_pixels() {
+                Ok(bytes) => {
+                    let first = u32::from_be_bytes(bytes[..4].try_into().expect("four bytes"));
+                    let expected = bytes
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .all(|p| *p == first.to_be_bytes())
+                        .then_some(first.rotate_right(8));
+                    assert_eq!(f.uniform_colour().expect("valid pixels"), expected);
+                    assert_eq!(
+                        frame(PixelFormat::Rgba8888, 4, 1, None, &bytes)
+                            .uniform_colour()
+                            .expect("valid pixels"),
+                        expected
+                    );
+                }
+                Err(_) => {
+                    assert!(matches!(
+                        f.uniform_colour(),
+                        Err(CaptureError::InvalidPaletteIndex {
+                            index: 3,
+                            palette_len: 3
+                        })
+                    ));
+                    assert!(!f.painted());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn scan_validates_even_empty_or_truncated_payloads() {
+        let empty = frame(PixelFormat::Indexed8, 0, 1, None, &[]);
+        assert!(matches!(
+            empty.uniform_colour(),
+            Err(CaptureError::MissingPalette)
+        ));
+        for f in [
+            frame(PixelFormat::Rgba8888, 1, 1, None, &[0; 3]),
+            frame(PixelFormat::Indexed8, 1, 1, None, &[]),
+            frame(PixelFormat::Rgba8888, u32::MAX, u32::MAX, None, &[]),
+        ] {
+            assert!(matches!(
+                f.uniform_colour(),
+                Err(CaptureError::InvalidFrameData { .. })
+            ));
+            assert!(!f.painted());
+        }
     }
 
     #[test]
