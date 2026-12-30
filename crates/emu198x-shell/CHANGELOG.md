@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.45.10](https://github.com/emu198x/platform/compare/emu198x-shell-v0.45.9...emu198x-shell-v0.45.10) - 2026-12-30
+
+### Fixed
+
+- let Open and drag and drop take every type a zip can hold
+
 ## [0.45.9](https://github.com/emu198x/platform/compare/emu198x-shell-v0.45.8...emu198x-shell-v0.45.9) - 2026-12-30
 
 ### Fixed
