@@ -40,6 +40,10 @@ itself.
 - A change to the public API is a change for every machine that uses it. Say
   what an existing caller has to do, and mark a breaking one `!`. release-plz
   raises the versions, including those of the crates here built on it.
+- `emu198x-win-menu` shares `muda` and `winit` with `emu198x-ui`, and a
+  dependency update alone doesn't release it. If the Shell semver job says the
+  published one no longer fits, its message says what to add to the pull
+  request.
 - Nothing here runs the machines. Before releasing a breaking change, or one
   that alters timing, audio or video, open a draft pull request on
   `emu198x/emu198x` that points Cargo at the branch with `[patch.crates-io]`,
