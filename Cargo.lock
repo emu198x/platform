@@ -636,7 +636,7 @@ dependencies = [
 
 [[package]]
 name = "emu198x-win-menu"
-version = "0.46.4"
+version = "0.46.5"
 dependencies = [
  "muda",
  "winit",
