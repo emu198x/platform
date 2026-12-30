@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.50.8](https://github.com/emu198x/platform/compare/emu198x-ui-v0.50.7...emu198x-ui-v0.50.8) - 2026-12-30
+
+### Fixed
+
+- let Open and drag and drop take every type a zip can hold
+
 ## [0.50.7](https://github.com/emu198x/platform/compare/emu198x-ui-v0.50.6...emu198x-ui-v0.50.7) - 2026-12-30
 
 ### Added
