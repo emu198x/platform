@@ -204,6 +204,22 @@ mod tests {
     }
 
     #[test]
+    fn a_t64_goes_to_the_program_slot_and_not_the_tape_deck() {
+        const VIC_20: &[(&str, MediaKind)] = &[
+            ("tape-1", MediaKind::Tape),
+            ("program-1", MediaKind::Program),
+        ];
+        assert_eq!(
+            placed(&["game.t64"], VIC_20, &[]),
+            [into("program-1", MediaKind::Program)]
+        );
+        assert!(matches!(
+            placed(&["game.t64"], C64, &[])[0],
+            Target::Refused(_)
+        ));
+    }
+
+    #[test]
     fn disks_dropped_together_fill_the_drives_in_name_order() {
         assert_eq!(
             placed(&["side b.d64", "side a.d64"], C64, &[]),
