@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.50.5](https://github.com/emu198x/platform/compare/emu198x-ui-v0.50.4...emu198x-ui-v0.50.5) - 2026-12-30
+
+### Added
+
+- *(ui)* let a machine save before its media is swapped
+
 ## [0.50.4](https://github.com/emu198x/platform/compare/emu198x-ui-v0.50.3...emu198x-ui-v0.50.4) - 2026-12-30
 
 ### Dependencies
