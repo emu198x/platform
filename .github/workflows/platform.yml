@@ -51,6 +51,10 @@ jobs:
         with:
           shared-key: shell-semver
 
+      # In this job because it has to pass before a merge.
+      - name: Check the published Windows menu crate still fits
+        run: .github/scripts/check-win-menu-release.sh
+
       - name: Install cargo-semver-checks
         uses: taiki-e/install-action@v2
         with:
