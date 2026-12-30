@@ -275,6 +275,31 @@ pub trait UiSystem {
         false
     }
 
+    /// Hook run before the window loads media into `slot` or ejects it. Write
+    /// out here what would be lost with the outgoing media, such as a
+    /// cartridge's battery-backed RAM. On an `Err` the change does not happen
+    /// and the user is shown the message.
+    ///
+    /// The machine can still refuse the change, so leave where the current
+    /// media saves alone until [`Self::media_changed`]. Default: nothing.
+    fn media_changing(&mut self, _runtime: &mut Self::Runtime, _slot: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Hook run once the machine has accepted a change to `slot`, before it
+    /// next runs. `path` is the file now in the slot, or `None` for an empty
+    /// slot or blank media. Load what is kept beside the file here, such as a
+    /// battery save. An `Err` is shown to the user; the change stands.
+    /// Default: nothing.
+    fn media_changed(
+        &mut self,
+        _runtime: &mut Self::Runtime,
+        _slot: &str,
+        _path: Option<&Path>,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Hook run once when the session ends (window closed or fatal error), for
     /// teardown such as flushing battery-backed RAM to disk. An `Err` becomes a
     /// [`UiError::Teardown`]. Default: nothing.

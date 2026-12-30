@@ -1257,10 +1257,11 @@ impl<S: UiSystem> HostCore<S> {
         slot: &str,
         kind: MediaKind,
     ) -> Result<(), UiError> {
+        const TITLE: &str = "Insert Blank";
         let Some(bytes) = self.system.blank_media(slot) else {
             return Ok(());
         };
-        if !self.may_replace(shell, slot) {
+        if !self.may_replace(shell, slot) || !self.media_changing(shell, TITLE, slot) {
             return Ok(());
         }
         self.release_all_keys();
@@ -1268,13 +1269,14 @@ impl<S: UiSystem> HostCore<S> {
         set.push(MediaImage::new(slot.to_owned(), kind, &bytes).writable(true));
         if let Err(err) = self.runner.runtime.load_media(&set) {
             shell.message(
-                "Insert Blank",
+                TITLE,
                 Notice::Warning,
                 &format!("The blank could not be inserted.\n{err}"),
             );
             self.next_slice_at = Instant::now();
             return Ok(());
         }
+        self.media_changed(shell, TITLE, slot, None);
         self.replaced(slot);
         self.refresh_frame()?;
         println!("media: blank in slot \"{slot}\"");
@@ -1468,6 +1470,45 @@ impl<S: UiSystem> HostCore<S> {
         })
     }
 
+    /// Give the system its chance to save what leaves with the media in
+    /// `slot`. `false` if it could not, in which case the user has been told
+    /// and the media must stay in.
+    fn media_changing(&mut self, shell: &mut impl Shell, title: &str, slot: &str) -> bool {
+        let saved = self
+            .system
+            .media_changing(&mut self.runner.runtime, slot)
+            .map_err(|err| format!("{err}\nWhat is in the machine has not been changed."));
+        self.report(shell, title, saved)
+    }
+
+    /// Tell the system what `slot` now holds, and the user if it could not
+    /// load what goes with it.
+    fn media_changed(
+        &mut self,
+        shell: &mut impl Shell,
+        title: &str,
+        slot: &str,
+        path: Option<&Path>,
+    ) {
+        let loaded = self
+            .system
+            .media_changed(&mut self.runner.runtime, slot, path);
+        self.report(shell, title, loaded);
+    }
+
+    /// Warn the user of an `Err`. `true` if there was none.
+    fn report(&mut self, shell: &mut impl Shell, title: &str, result: Result<(), String>) -> bool {
+        let Err(message) = result else {
+            return true;
+        };
+        eprintln!("media: {message}");
+        // A native modal can consume key-up events while it owns focus.
+        self.release_all_keys();
+        shell.message(title, Notice::Warning, &message);
+        self.next_slice_at = Instant::now();
+        false
+    }
+
     /// New media has gone into `slot`.
     fn replaced(&mut self, slot: &str) {
         if self.loses(slot, MediaEvent::Replace) {
@@ -1484,7 +1525,8 @@ impl<S: UiSystem> HostCore<S> {
         slot: &str,
         kind: MediaKind,
     ) -> Result<(), UiError> {
-        if !self.may_replace(shell, slot) {
+        const TITLE: &str = "Open Media";
+        if !self.may_replace(shell, slot) || !self.media_changing(shell, TITLE, slot) {
             return Ok(());
         }
         // A disk that can be exported takes the machine's writes in memory.
@@ -1494,10 +1536,11 @@ impl<S: UiSystem> HostCore<S> {
         }) {
             // A native modal can consume key-up events while it owns focus.
             self.release_all_keys();
-            shell.message("Open Media", Notice::Warning, &message);
+            shell.message(TITLE, Notice::Warning, &message);
             self.next_slice_at = Instant::now();
             return Ok(());
         }
+        self.media_changed(shell, TITLE, slot, Some(path));
         // Fresh capture/audio, then one frame so the inserted media shows. Some
         // cartridge machines need a Reset (Machine → Reset) to pick it up.
         self.replaced(slot);
@@ -1553,15 +1596,18 @@ impl<S: UiSystem> HostCore<S> {
     /// [`Self::media_transport`]. Only a genuine emulation error from the
     /// refresh frame propagates.
     fn eject_media(&mut self, shell: &mut impl Shell, slot: &str) -> Result<(), UiError> {
+        const TITLE: &str = "Eject Media";
         if !self.may_lose(shell, "Ejecting it", |core, id| {
             id == slot && core.loses(id, MediaEvent::Eject)
-        }) {
+        }) || !self.media_changing(shell, TITLE, slot)
+        {
             return Ok(());
         }
         if let Err(err) = self.runner.runtime.eject_media(slot) {
             eprintln!("media: eject of slot \"{slot}\" rejected: {err}");
             return Ok(());
         }
+        self.media_changed(shell, TITLE, slot, None);
         if self.loses(slot, MediaEvent::Eject) {
             self.remember_media(|id| id == slot);
         }
@@ -1991,5 +2037,7 @@ mod native_frame_tests {
     }
 }
 
+#[cfg(test)]
+mod media_change_tests;
 #[cfg(test)]
 mod unexported_tests;

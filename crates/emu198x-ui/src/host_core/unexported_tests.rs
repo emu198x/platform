@@ -8,16 +8,19 @@ use emu198x_shell::{
 };
 use std::time::Duration;
 
+/// Media this machine will not take.
+pub(super) const REFUSED: &[u8] = b"refused";
+
 /// A machine with one tape and one disk drive, each holding some bytes.
-struct Saver {
+pub(super) struct Saver {
     profile: MachineProfile,
     time: MachineTime,
     tape: Vec<u8>,
-    disk: Vec<u8>,
+    pub(super) disk: Vec<u8>,
 }
 
 impl Saver {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let slot = |id: &'static str, name: &'static str, kind| {
             MediaSlot::new(id, name, kind, false, WritebackPolicy::InMemoryOnly)
         };
@@ -66,6 +69,12 @@ impl MachineCore for Saver {
     }
     fn load_media(&mut self, media: &MediaSet<'_>) -> Result<(), MachineError> {
         for image in &media.images {
+            if image.bytes == REFUSED {
+                return Err(MachineError::InvalidMedia {
+                    slot: image.slot.to_string(),
+                    reason: "refused".to_owned(),
+                });
+            }
             *self.slot(&image.slot) = image.bytes.to_vec();
         }
         Ok(())
@@ -155,9 +164,10 @@ impl UiSystem for SaverUi {
 
 /// Answers every question the same way and keeps what it was asked.
 #[derive(Default)]
-struct Answers {
+pub(super) struct Answers {
     agree: bool,
     asked: Vec<String>,
+    pub(super) told: Vec<String>,
     save_to: Option<PathBuf>,
 }
 
@@ -176,7 +186,9 @@ impl Shell for Answers {
     fn pick_save_file(&mut self, _: &str, _: &str, _: FileFilter<'_>, _: bool) -> Option<PathBuf> {
         self.save_to.take()
     }
-    fn message(&mut self, _: &str, _: Notice, _: &str) {}
+    fn message(&mut self, _: &str, _: Notice, text: &str) {
+        self.told.push(text.to_owned());
+    }
     fn confirm(&mut self, _: &str, text: &str, _: &str) -> bool {
         self.asked.push(text.to_owned());
         self.agree
