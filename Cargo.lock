@@ -468,9 +468,9 @@ checksum = "0c87e182de0887fd5361989c677c4e8f5000cd9491d6d563161a8f3a5519fc7f"
 
 [[package]]
 name = "debug198x"
-version = "0.1.1"
+version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "85c935e13e04751732119db9e1489d450a54f5a18295e216364d9572a84801f1"
+checksum = "be2931380bcae7edf957b145b9fd70ae419bf88485f98a7d25749b5a5c080ff5"
 dependencies = [
  "serde",
  "serde_json",
