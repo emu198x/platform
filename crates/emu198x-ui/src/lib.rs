@@ -1171,6 +1171,18 @@ mod tests {
         assert!(media_filter(MediaKind::Disk).1.contains(&"dsk"));
         assert!(media_filter(MediaKind::Cartridge).1.contains(&"bin"));
         assert!(media_filter(MediaKind::Snapshot).1.contains(&"sna"));
+        // Types a zip could hold but the dialog once left out.
+        for (kind, extension) in [
+            (MediaKind::Tape, "mtx"),
+            (MediaKind::Tape, "uef"),
+            (MediaKind::Disk, "ssd"),
+            (MediaKind::Snapshot, "ace"),
+            (MediaKind::Program, "run"),
+            (MediaKind::Program, "t64"),
+        ] {
+            let extensions = media_filter(kind).1;
+            assert!(extensions.contains(&extension), "{extension}");
+        }
     }
 
     #[test]

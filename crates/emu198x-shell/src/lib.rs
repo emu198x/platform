@@ -49,7 +49,8 @@ pub mod watch;
 pub use isa_disasm;
 
 pub use asset::{
-    AssetLoadError, LoadedAsset, read_firmware_asset, read_media_asset, read_program_asset,
+    AssetLoadError, LoadedAsset, media_extensions, read_firmware_asset, read_media_asset,
+    read_program_asset,
 };
 pub use audio::convert_audio_packet;
 #[cfg(not(target_arch = "wasm32"))]

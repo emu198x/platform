@@ -19,7 +19,7 @@ use emu198x_shell::commands::{CATALOGUE, ShortcutKey};
 use emu198x_shell::{
     CapturedFrame, ControlCommand, HostIo, InputEvent, LatestFrameCapture, MachineCore, MediaImage,
     MediaKind, MediaSet, MediaTransportAction, MediaTransportCommand, NativeAudioOutput,
-    NativeGamepadInput, NullTraceSink, PlayerInputMap, ResetKind, RunResult,
+    NativeGamepadInput, NullTraceSink, PlayerInputMap, ResetKind, RunResult, media_extensions,
 };
 use winit::keyboard::{Key, KeyCode, ModifiersState};
 
@@ -1468,7 +1468,7 @@ impl<S: UiSystem> HostCore<S> {
         kind: MediaKind,
     ) -> Result<(), UiError> {
         let (label, extensions) = media_filter(kind);
-        let Some(path) = shell.pick_file(&format!("Open {label}"), (label, extensions)) else {
+        let Some(path) = shell.pick_file(&format!("Open {label}"), (label, &extensions)) else {
             return Ok(()); // user cancelled
         };
         self.load_media_file(shell, &path, slot, kind)
@@ -1823,34 +1823,21 @@ pub(crate) fn shortcut_key_code(key: ShortcutKey) -> Option<KeyCode> {
     })
 }
 
-/// File-dialog filter (label + extensions) for a media kind. Extensions are a
-/// generous superset across the family's machines; `MediaKind` is
+/// File-dialog filter (label + extensions) for a media kind: every type a zip
+/// may hold, and the few that are only opened directly. `MediaKind` is
 /// `#[non_exhaustive]`, so an unknown kind falls back to no extension filter.
-pub(crate) fn media_filter(kind: MediaKind) -> (&'static str, &'static [&'static str]) {
-    match kind {
-        MediaKind::Tape => (
-            "Tape images",
-            &["tap", "tzx", "cas", "t64", "tsx", "cdt", "csw", "pzx"],
-        ),
-        MediaKind::Disk => (
-            "Disk images",
-            &[
-                "dsk", "adf", "d64", "trd", "img", "scl", "fdi", "do", "po", "st", "atr", "d71",
-                "d81", "fds", "g64", "ipf", "nib", "vdk", "woz",
-            ],
-        ),
-        MediaKind::Cartridge => (
-            "Cartridge ROMs",
-            &[
-                "bin", "rom", "a26", "a52", "a78", "col", "sg", "nes", "crt", "car", "cart", "dgn",
-                "gb", "gbc", "gen", "gg", "md", "sc", "sfc", "smc", "smd", "sms",
-            ],
-        ),
-        MediaKind::Optical => ("Disc images", &["iso", "cue", "chd"]),
-        MediaKind::Snapshot => ("Snapshots", &["sna", "z80", "szx", "sav", "vsf"]),
-        MediaKind::Program => ("Programs", &["prg", "bas", "p", "o", "com"]),
-        _ => ("Files", &[]),
-    }
+pub(crate) fn media_filter(kind: MediaKind) -> (&'static str, Vec<&'static str>) {
+    let (label, unzipped_only): (_, &[&str]) = match kind {
+        MediaKind::Tape => ("Tape images", &["tsx"]),
+        MediaKind::Disk => ("Disk images", &["fdi", "do", "po"]),
+        MediaKind::Cartridge => ("Cartridge ROMs", &["cart"]),
+        MediaKind::Optical => ("Disc images", &[]),
+        MediaKind::Snapshot => ("Snapshots", &["sav", "vsf"]),
+        MediaKind::Program => ("Programs", &["bas", "p", "o", "com"]),
+        _ => return ("Files", Vec::new()),
+    };
+    let extensions = media_extensions(kind).chain(unzipped_only.iter().copied());
+    (label, extensions.collect())
 }
 
 /// The slot file name for a profile id: the id with any character that isn't

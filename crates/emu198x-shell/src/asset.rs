@@ -388,6 +388,13 @@ struct ArchiveTypes {
     other: &'static [&'static str],
 }
 
+/// The file extensions of a kind of media, across every machine, in lower case
+/// and without the dot. [`read_media_asset`] looks for these in a zip.
+pub fn media_extensions(kind: MediaKind) -> impl Iterator<Item = &'static str> {
+    let types = archive_types(kind);
+    types.common.iter().chain(types.other).copied()
+}
+
 fn archive_types(kind: MediaKind) -> ArchiveTypes {
     match kind {
         MediaKind::Tape => ArchiveTypes {
@@ -426,7 +433,8 @@ fn archive_types(kind: MediaKind) -> ArchiveTypes {
         MediaKind::Program => ArchiveTypes {
             expected: "program image",
             common: &["atm", "bin", "prg", "run", "xex"],
-            other: &[],
+            // A container of Commodore programs, often beside the `.prg`.
+            other: &["t64"],
         },
     }
 }
@@ -638,7 +646,10 @@ mod tests {
             ),
             (MediaKind::Cartridge, &["mdr"]),
             (MediaKind::Snapshot, &["ace"]),
-            (MediaKind::Program, &["atm", "bin", "prg", "run", "xex"]),
+            (
+                MediaKind::Program,
+                &["atm", "bin", "prg", "run", "t64", "xex"],
+            ),
         ] {
             for extension in extensions {
                 let member = format!("Game.{}", extension.to_ascii_uppercase());
