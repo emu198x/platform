@@ -91,7 +91,12 @@ pub enum AssetLoadError {
 /// Returns an error if file I/O fails, the zip container is invalid, or the
 /// archive does not contain exactly one firmware-like file.
 pub fn read_firmware_asset(path: &Path) -> Result<LoadedAsset, AssetLoadError> {
-    read_asset(path, "firmware image", &["rom", "bin"], |_| false)
+    const TYPES: ArchiveTypes = ArchiveTypes {
+        expected: "firmware image",
+        common: &["rom", "bin"],
+        other: &[],
+    };
+    read_asset(path, &TYPES, |_| false)
 }
 
 /// Reads one host-side source or program asset from disk, expanding a zip
@@ -104,12 +109,12 @@ pub fn read_firmware_asset(path: &Path) -> Result<LoadedAsset, AssetLoadError> {
 /// `.p00` member. (Direct, non-zipped files skip the extension check, so the
 /// numbered PC64 variants `.p01`, `.p02`, … load directly too.)
 pub fn read_program_asset(path: &Path) -> Result<LoadedAsset, AssetLoadError> {
-    read_asset(
-        path,
-        "program file",
-        &["bas", "d64", "prg", "t64", "p00"],
-        |_| false,
-    )
+    const TYPES: ArchiveTypes = ArchiveTypes {
+        expected: "program file",
+        common: &["bas", "d64", "prg", "t64", "p00"],
+        other: &[],
+    };
+    read_asset(path, &TYPES, |_| false)
 }
 
 /// Reads one media asset from disk, expanding a zip archive when required.
@@ -119,23 +124,25 @@ pub fn read_program_asset(path: &Path) -> Result<LoadedAsset, AssetLoadError> {
 /// It is still refused when the extension is another kind of media's or a
 /// document's.
 ///
+/// An archive may hold a game in several machines' formats. Types that only a
+/// few machines load are considered when the archive has none of the common
+/// ones; `PATH.zip#NAME` picks one of them regardless.
+///
 /// # Errors
 ///
 /// Returns an error if file I/O fails, the zip container is invalid, or the
 /// archive does not contain exactly one image compatible with the media kind.
 pub fn read_media_asset(path: &Path, kind: MediaKind) -> Result<LoadedAsset, AssetLoadError> {
-    let (expected, extensions) = archive_match_rules(kind);
     let accept_only_file = match kind {
         MediaKind::Cartridge => could_be_a_cartridge,
         _ => |_: &str| false,
     };
-    read_asset(path, expected, extensions, accept_only_file)
+    read_asset(path, &archive_types(kind), accept_only_file)
 }
 
 fn read_asset(
     path: &Path,
-    expected: &'static str,
-    extensions: &[&str],
+    types: &ArchiveTypes,
     accept_only_file: fn(&str) -> bool,
 ) -> Result<LoadedAsset, AssetLoadError> {
     let (path, member) = split_member_fragment(path);
@@ -146,13 +153,7 @@ fn read_asset(
         });
     }
 
-    read_zip_asset(
-        &path,
-        expected,
-        extensions,
-        accept_only_file,
-        member.as_deref(),
-    )
+    read_zip_asset(&path, types, accept_only_file, member.as_deref())
 }
 
 /// Splits a trailing `#<fragment>` member selector off a `*.zip` path, e.g.
@@ -176,11 +177,11 @@ fn split_member_fragment(path: &Path) -> (PathBuf, Option<String>) {
 
 fn read_zip_asset(
     path: &Path,
-    expected: &'static str,
-    extensions: &[&str],
+    types: &ArchiveTypes,
     accept_only_file: fn(&str) -> bool,
     member: Option<&str>,
 ) -> Result<LoadedAsset, AssetLoadError> {
+    let expected = types.expected;
     let file = File::open(path)?;
     let mut archive = ZipArchive::new(file).map_err(|reason| AssetLoadError::InvalidZip {
         path: path.to_path_buf(),
@@ -189,6 +190,7 @@ fn read_zip_asset(
 
     let mut file_count = 0usize;
     let mut matches = Vec::new();
+    let mut others = Vec::new();
     let mut unmatched = Vec::new();
 
     for index in 0..archive.len() {
@@ -210,8 +212,10 @@ fn read_zip_asset(
                 reason: reason.to_string(),
             })?
             .into_owned();
-        if entry_name_matches(&name, extensions) {
+        if entry_name_matches(&name, types.common) {
             matches.push((index, name));
+        } else if entry_name_matches(&name, types.other) {
+            others.push((index, name));
         } else {
             unmatched.push((index, name));
         }
@@ -221,6 +225,17 @@ fn read_zip_asset(
         return Err(AssetLoadError::EmptyArchive {
             path: path.to_path_buf(),
         });
+    }
+
+    // Deterministic order so a `#<index>` selector is stable; this also sorts a
+    // merged MAME set's root parent ahead of its `clonename/…` subdir clones.
+    matches.sort_by(|a, b| a.1.cmp(&b.1));
+    others.sort_by(|a, b| a.1.cmp(&b.1));
+    let names_no_common_file = member.is_some_and(|fragment| {
+        matches!(select_by_fragment(&matches, fragment), FragmentMatch::None)
+    });
+    if matches.is_empty() || names_no_common_file {
+        matches.append(&mut others);
     }
     if matches.is_empty() && unmatched.len() == 1 && accept_only_file(&unmatched[0].1) {
         matches = unmatched;
@@ -232,9 +247,6 @@ fn read_zip_asset(
         });
     }
 
-    // Deterministic order so a `#<index>` selector is stable; this also sorts a
-    // merged MAME set's root parent ahead of its `clonename/…` subdir clones.
-    matches.sort_by(|a, b| a.1.cmp(&b.1));
     let names = || matches.iter().map(|(_, name)| name.clone()).collect();
 
     let chosen = if let Some(fragment) = member {
@@ -346,38 +358,76 @@ fn entry_name_matches(name: &str, extensions: &[&str]) -> bool {
 /// extension is not a cartridge's.
 fn could_be_a_cartridge(name: &str) -> bool {
     const DOCUMENTS: &[&str] = &["diz", "htm", "html", "nfo", "pdf", "txt"];
-    const PROGRAMS: &[&str] = &["bas", "p00", "prg", "t64"];
+    const LISTINGS_AND_CONTAINERS: &[&str] = &["bas", "p00", "t64"];
     ![
         MediaKind::Tape,
         MediaKind::Disk,
         MediaKind::Optical,
         MediaKind::Snapshot,
+        MediaKind::Program,
     ]
     .into_iter()
-    .map(|kind| archive_match_rules(kind).1)
-    .chain([DOCUMENTS, PROGRAMS])
+    .map(archive_types)
+    .flat_map(|types| [types.common, types.other])
+    .chain([DOCUMENTS, LISTINGS_AND_CONTAINERS])
     .any(|extensions| entry_name_matches(name, extensions))
 }
 
-fn archive_match_rules(kind: MediaKind) -> (&'static str, &'static [&'static str]) {
+/// Which files in an archive are one kind of asset.
+struct ArchiveTypes {
+    /// What the asset is called in an error.
+    expected: &'static str,
+    /// Extensions looked for first.
+    common: &'static [&'static str],
+    /// Extensions looked for when the archive has none of the common ones.
+    ///
+    /// An archive often holds one of these beside the file its user wants: the
+    /// same tape as `.tap` and `.cdt`, a `.scl` with its `.trd`, or a
+    /// compiler's `.o` beside a `.tzx`. They don't make such an archive
+    /// ambiguous.
+    other: &'static [&'static str],
+}
+
+fn archive_types(kind: MediaKind) -> ArchiveTypes {
     match kind {
-        MediaKind::Tape => ("tape image", &["cas", "csw", "pzx", "tap", "tzx"]),
-        MediaKind::Disk => (
-            "disk image",
-            &[
+        MediaKind::Tape => ArchiveTypes {
+            expected: "tape image",
+            common: &["cas", "csw", "pzx", "tap", "tzx"],
+            other: &["80", "81", "cdt", "mtx", "o", "p", "p81", "uef"],
+        },
+        MediaKind::Disk => ArchiveTypes {
+            expected: "disk image",
+            common: &[
                 "adf", "atr", "d64", "d71", "d81", "dsk", "g64", "ipf", "nib", "trd", "vdk", "woz",
             ],
-        ),
-        MediaKind::Cartridge => (
-            "cartridge image",
-            &[
+            other: &["adl", "dsd", "fds", "img", "msa", "scl", "ssd", "st"],
+        },
+        MediaKind::Cartridge => ArchiveTypes {
+            expected: "cartridge image",
+            common: &[
                 "a26", "a52", "a78", "bin", "car", "col", "crt", "dgn", "gb", "gbc", "gen", "gg",
                 "md", "nes", "rom", "sc", "sfc", "sg", "smc", "smd", "sms",
             ],
-        ),
-        MediaKind::Optical => ("optical image", &["bin", "ccd", "chd", "cue", "img", "iso"]),
-        MediaKind::Snapshot => ("snapshot image", &["pak", "pst", "sna", "szx", "z80"]),
-        MediaKind::Program => ("program image", &["bin"]),
+            // A Microdrive cartridge.
+            other: &["mdr"],
+        },
+        MediaKind::Optical => ArchiveTypes {
+            expected: "optical image",
+            common: &["bin", "ccd", "chd", "cue", "img", "iso"],
+            other: &[],
+        },
+        MediaKind::Snapshot => ArchiveTypes {
+            expected: "snapshot image",
+            common: &["pak", "pst", "sna", "szx", "z80"],
+            other: &["ace"],
+        },
+        // All are looked for together. A `.bin` beside a `.prg` may be a
+        // cartridge dump, and a machine told to run the wrong one would start.
+        MediaKind::Program => ArchiveTypes {
+            expected: "program image",
+            common: &["atm", "bin", "prg", "run", "xex"],
+            other: &[],
+        },
     }
 }
 
@@ -571,6 +621,106 @@ mod tests {
         }
         fs::write(&path, write_zip(&[("a.ic1", b"")])).expect("zip should write");
         assert!(read_media_asset(&path, MediaKind::Disk).is_err());
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_zip_opens_for_every_type_a_machine_loads() {
+        let path = temp_path("every-type.zip");
+        for (kind, extensions) in [
+            (
+                MediaKind::Tape,
+                &["80", "81", "cdt", "mtx", "o", "p", "p81", "uef"][..],
+            ),
+            (
+                MediaKind::Disk,
+                &["adl", "dsd", "fds", "img", "msa", "scl", "ssd", "st"],
+            ),
+            (MediaKind::Cartridge, &["mdr"]),
+            (MediaKind::Snapshot, &["ace"]),
+            (MediaKind::Program, &["atm", "bin", "prg", "run", "xex"]),
+        ] {
+            for extension in extensions {
+                let member = format!("Game.{}", extension.to_ascii_uppercase());
+                fs::write(
+                    &path,
+                    write_zip(&[("readme.txt", b"notes"), (&member, b"G")]),
+                )
+                .expect("zip should write");
+                let loaded = read_media_asset(&path, kind).expect(extension);
+                assert_eq!(loaded.bytes, b"G");
+                assert_eq!(loaded.archive_member, Some(member));
+            }
+        }
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_second_format_beside_a_common_one_does_not_make_a_zip_ambiguous() {
+        let path = temp_path("two-formats.zip");
+        for (kind, common, other) in [
+            (MediaKind::Tape, "game.tap", "game.cdt"),
+            (MediaKind::Tape, "game.tzx", "main.o"),
+            (MediaKind::Disk, "game.trd", "game.scl"),
+            (MediaKind::Disk, "demo.adf", "demo.st"),
+            (MediaKind::Snapshot, "game.z80", "game.ace"),
+            (MediaKind::Cartridge, "game.rom", "game.mdr"),
+        ] {
+            fs::write(&path, write_zip(&[(other, b"other"), (common, b"common")]))
+                .expect("zip should write");
+            let loaded = read_media_asset(&path, kind).expect(common);
+            assert_eq!(loaded.archive_member.as_deref(), Some(common));
+
+            let selector = PathBuf::from(format!("{}#{other}", path.display()));
+            let loaded = read_media_asset(&selector, kind).expect(other);
+            assert_eq!(loaded.archive_member.as_deref(), Some(other));
+
+            // A name both files share still means the common one.
+            let shared = common.split_once('.').expect("has an extension").0;
+            if other.starts_with(shared) {
+                let selector = PathBuf::from(format!("{}#{shared}", path.display()));
+                let loaded = read_media_asset(&selector, kind).expect(shared);
+                assert_eq!(loaded.archive_member.as_deref(), Some(common));
+            }
+        }
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_zip_with_no_clear_choice_is_ambiguous() {
+        let path = temp_path("no-choice.zip");
+        for (kind, first, second) in [
+            (MediaKind::Tape, "a.mtx", "b.mtx"),
+            (MediaKind::Disk, "disk a.st", "disk b.msa"),
+            // A cartridge dump beside a program: loading the wrong one would
+            // start and run rubbish.
+            (MediaKind::Program, "game.bin", "game.prg"),
+        ] {
+            fs::write(&path, write_zip(&[(first, b"1"), (second, b"2")]))
+                .expect("zip should write");
+            match read_media_asset(&path, kind) {
+                Err(AssetLoadError::AmbiguousArchiveMembers { members, .. }) => {
+                    assert_eq!(members, [first, second]);
+                }
+                other => panic!("{first} and {second}: {other:?}"),
+            }
+        }
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_program_is_not_taken_for_a_cartridge() {
+        let path = temp_path("program-not-cart.zip");
+        for name in ["game.prg", "game.run", "game.xex", "game.t64"] {
+            fs::write(&path, write_zip(&[(name, b"")])).expect("zip should write");
+            assert!(
+                matches!(
+                    read_media_asset(&path, MediaKind::Cartridge),
+                    Err(AssetLoadError::NoMatchingArchiveMember { .. })
+                ),
+                "{name}"
+            );
+        }
         let _ = fs::remove_file(path);
     }
 
