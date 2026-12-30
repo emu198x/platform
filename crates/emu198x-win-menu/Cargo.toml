@@ -11,6 +11,10 @@ repository.workspace = true
 
 # Empty on every other platform, so the crate builds anywhere and costs
 # nothing outside Windows.
+#
+# Both libraries are in this crate's interface, so `emu198x-ui` must use the
+# same ones. Moving to an incompatible version of either needs a new release
+# line here; .github/scripts/check-win-menu-release.sh checks that.
 [target.'cfg(target_os = "windows")'.dependencies]
 muda = { workspace = true }
 winit = { workspace = true }
