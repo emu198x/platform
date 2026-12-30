@@ -286,6 +286,18 @@ pub trait UiSystem {
         Ok(())
     }
 
+    /// Hook run before the window loads a saved state, from the quick slot or
+    /// a file. A state replaces the whole machine, and can bring in other
+    /// media. Write out here what would be lost, such as a cartridge's
+    /// battery-backed RAM. On an `Err` the state is not loaded and the user is
+    /// shown the message.
+    ///
+    /// The machine can still refuse the state, so leave where the current
+    /// media saves alone. Default: nothing.
+    fn state_loading(&mut self, _runtime: &mut Self::Runtime) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Hook run once the machine has accepted a change to `slot`, before it
     /// next runs. `path` is the file now in the slot, or `None` for an empty
     /// slot or blank media. Load what is kept beside the file here, such as a

@@ -1,4 +1,5 @@
-//! The window tells a system before and after it changes the media.
+//! The window tells a system before and after it changes the media, and before
+//! it loads a state.
 
 use super::unexported_tests::{Answers, REFUSED, Saver};
 use super::*;
@@ -42,6 +43,17 @@ impl UiSystem for Notes {
         if self.fail_changing {
             return Err("the save folder is read-only".to_owned());
         }
+        Ok(())
+    }
+    fn state_loading(&mut self, runtime: &mut Saver) -> Result<(), String> {
+        self.calls.push(("loading", runtime.disk.clone(), None));
+        if self.fail_changing {
+            return Err("the save folder is read-only".to_owned());
+        }
+        Ok(())
+    }
+    fn load_state_file(&mut self, runtime: &mut Saver, _: &Path) -> Result<(), String> {
+        runtime.disk = vec![9];
         Ok(())
     }
     fn media_changed(
@@ -174,4 +186,41 @@ fn a_save_that_cannot_be_loaded_is_reported_and_the_media_stays_in() {
     open(&mut core, &mut shell, &file.0);
     assert_eq!(core.runner.runtime.disk, [2]);
     assert_eq!(shell.told, ["the save file is damaged"]);
+}
+
+#[test]
+fn a_system_hears_before_a_state_replaces_the_machine() {
+    let file = File::new(&[2]);
+    let mut core = core(Notes::default());
+    let mut shell = Answers::default();
+    core.load_state_file(&mut shell, &file.0).expect("open");
+    assert_eq!(core.runner.runtime.disk, [9]);
+    core.quick_load_from(&mut shell, Some(file.0.clone()))
+        .expect("quick load");
+    assert_eq!(
+        core.system.calls,
+        [("loading", vec![1], None), ("loading", vec![9], None)]
+    );
+    core.quick_load_from(&mut shell, Some("absent.state".into()))
+        .expect("no state");
+    assert_eq!(core.system.calls.len(), 2, "nothing to load");
+}
+
+#[test]
+fn a_system_that_cannot_save_stops_a_state_loading() {
+    let file = File::new(&[2]);
+    let mut core = core(Notes {
+        fail_changing: true,
+        ..Notes::default()
+    });
+    let mut shell = Answers::default();
+    core.quick_load_from(&mut shell, Some(file.0.clone()))
+        .expect("quick load");
+    core.load_state_file(&mut shell, &file.0).expect("open");
+    assert_eq!(core.runner.runtime.disk, [1]);
+    assert_eq!(shell.told.len(), 2);
+    for text in &shell.told {
+        assert!(text.contains("the save folder is read-only"), "{text}");
+        assert!(text.contains("has not been loaded"), "{text}");
+    }
 }

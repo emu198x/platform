@@ -987,9 +987,18 @@ impl<S: UiSystem> HostCore<S> {
     /// from running the refresh frame propagates.
     fn quick_load(&mut self, shell: &mut impl Shell) -> Result<(), UiError> {
         let path = self.state_slot_path();
+        self.quick_load_from(shell, path)
+    }
+
+    fn quick_load_from(
+        &mut self,
+        shell: &mut impl Shell,
+        path: Option<PathBuf>,
+    ) -> Result<(), UiError> {
         // With no state to load, go straight to the message that says so.
         if path.as_deref().is_some_and(Path::exists)
-            && !self.may_lose(shell, "Loading a state", |_, _| true)
+            && !(self.may_lose(shell, "Loading a state", |_, _| true)
+                && self.state_loading(shell, "Load State"))
         {
             return Ok(());
         }
@@ -1156,7 +1165,9 @@ impl<S: UiSystem> HostCore<S> {
         shell: &mut impl Shell,
         path: &Path,
     ) -> Result<Option<String>, UiError> {
-        if !self.may_lose(shell, "Opening a state", |_, _| true) {
+        if !self.may_lose(shell, "Opening a state", |_, _| true)
+            || !self.state_loading(shell, "Open State")
+        {
             return Ok(None);
         }
         if let Err(err) = self.system.load_state_file(&mut self.runner.runtime, path) {
@@ -1481,6 +1492,17 @@ impl<S: UiSystem> HostCore<S> {
         self.report(shell, title, saved)
     }
 
+    /// Give the system its chance to save what a state would replace. `false`
+    /// if it could not, in which case the user has been told and the state
+    /// must not be loaded.
+    fn state_loading(&mut self, shell: &mut impl Shell, title: &str) -> bool {
+        let saved = self
+            .system
+            .state_loading(&mut self.runner.runtime)
+            .map_err(|err| format!("{err}\nThe state has not been loaded."));
+        self.report(shell, title, saved)
+    }
+
     /// Tell the system what `slot` now holds, and the user if it could not
     /// load what goes with it.
     fn media_changed(
@@ -1501,7 +1523,7 @@ impl<S: UiSystem> HostCore<S> {
         let Err(message) = result else {
             return true;
         };
-        eprintln!("media: {message}");
+        eprintln!("{title}: {message}");
         // A native modal can consume key-up events while it owns focus.
         self.release_all_keys();
         shell.message(title, Notice::Warning, &message);
