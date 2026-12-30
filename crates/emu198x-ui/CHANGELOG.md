@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.50.6](https://github.com/emu198x/platform/compare/emu198x-ui-v0.50.5...emu198x-ui-v0.50.6) - 2026-12-30
+
+### Dependencies
+
+- updated the following local packages: emu198x-win-menu
+
 ## [0.50.5](https://github.com/emu198x/platform/compare/emu198x-ui-v0.50.4...emu198x-ui-v0.50.5) - 2026-12-30
 
 ### Added

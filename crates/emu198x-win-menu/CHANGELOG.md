@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.46.6](https://github.com/emu198x/platform/compare/emu198x-win-menu-v0.46.5...emu198x-win-menu-v0.46.6) - 2026-12-30
+
+### Fixed
+
+- *(win-menu)* accept compatible updates of the menu library
+
 ## [0.46.5](https://github.com/emu198x/platform/compare/emu198x-win-menu-v0.46.4...emu198x-win-menu-v0.46.5) - 2026-12-30
 
 ### Dependencies
