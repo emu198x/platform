@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.50.7](https://github.com/emu198x/platform/compare/emu198x-ui-v0.50.6...emu198x-ui-v0.50.7) - 2026-12-30
+
+### Added
+
+- *(ui)* let a machine save before a state is loaded
+
 ## [0.50.6](https://github.com/emu198x/platform/compare/emu198x-ui-v0.50.5...emu198x-ui-v0.50.6) - 2026-12-30
 
 ### Dependencies
