@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.50.10](https://github.com/emu198x/platform/compare/emu198x-ui-v0.50.9...emu198x-ui-v0.50.10) - 2026-12-31
+
+### Fixed
+
+- *(ui)* keep the window in step when new media changes the machine
+
 ## [0.50.9](https://github.com/emu198x/platform/compare/emu198x-ui-v0.50.8...emu198x-ui-v0.50.9) - 2026-12-31
 
 ### Added
