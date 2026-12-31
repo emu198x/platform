@@ -1294,7 +1294,7 @@ impl<S: UiSystem> HostCore<S> {
             self.next_slice_at = Instant::now();
             return Ok(());
         }
-        self.media_changed(shell, TITLE, slot, None);
+        self.media_changed(shell, TITLE, slot, None)?;
         self.replaced(slot);
         self.refresh_frame()?;
         println!("media: blank in slot \"{slot}\"");
@@ -1435,6 +1435,19 @@ impl<S: UiSystem> HostCore<S> {
             return Ok(());
         }
         self.remember_media(|_| true);
+        self.adopt_variant(shell, old_size)?;
+        self.runner.run_frame(&[])?;
+        shell.request_redraw();
+        Ok(())
+    }
+
+    /// Catch the window up with a machine that has just become another
+    /// variant. `old_size` is the picture's size before.
+    fn adopt_variant(
+        &mut self,
+        shell: &mut impl Shell,
+        old_size: (u32, u32),
+    ) -> Result<(), UiError> {
         // Re-pace from the new machine's timing and drop stale input + capture.
         self.recompute_pacing();
         self.release_all_keys();
@@ -1453,12 +1466,10 @@ impl<S: UiSystem> HostCore<S> {
             let (width, height) = self.picture_size(self.scale);
             shell.request_picture_size(width, height);
         }
-        self.runner.run_frame(&[])?;
         if let Some(current) = self.system.current_variant() {
             shell.sync_menu(MenuSync::Variant(&current));
         }
         shell.set_title(&self.window_title());
-        shell.request_redraw();
         Ok(())
     }
 
@@ -1511,18 +1522,25 @@ impl<S: UiSystem> HostCore<S> {
     }
 
     /// Tell the system what `slot` now holds, and the user if it could not
-    /// load what goes with it.
+    /// load what goes with it. The system may switch to the variant the new
+    /// media needs.
     fn media_changed(
         &mut self,
         shell: &mut impl Shell,
         title: &str,
         slot: &str,
         path: Option<&Path>,
-    ) {
+    ) -> Result<(), UiError> {
+        let old_variant = self.system.current_variant();
+        let old_picture = self.picture();
         let loaded = self
             .system
             .media_changed(&mut self.runner.runtime, slot, path);
+        if self.system.current_variant() != old_variant {
+            self.adopt_variant(shell, (old_picture.width, old_picture.height))?;
+        }
         self.report(shell, title, loaded);
+        Ok(())
     }
 
     /// Warn the user of an `Err`. `true` if there was none.
@@ -1569,7 +1587,7 @@ impl<S: UiSystem> HostCore<S> {
             self.next_slice_at = Instant::now();
             return Ok(());
         }
-        self.media_changed(shell, TITLE, slot, Some(path));
+        self.media_changed(shell, TITLE, slot, Some(path))?;
         // Fresh capture/audio, then one frame so the inserted media shows. Some
         // cartridge machines need a Reset (Machine → Reset) to pick it up.
         self.replaced(slot);
@@ -1636,7 +1654,7 @@ impl<S: UiSystem> HostCore<S> {
             eprintln!("media: eject of slot \"{slot}\" rejected: {err}");
             return Ok(());
         }
-        self.media_changed(shell, TITLE, slot, None);
+        self.media_changed(shell, TITLE, slot, None)?;
         if self.loses(slot, MediaEvent::Eject) {
             self.remember_media(|id| id == slot);
         }

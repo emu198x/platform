@@ -170,6 +170,8 @@ pub(super) struct Answers {
     pub(super) told: Vec<String>,
     /// Each state the menu was given for fast-forwarding a tape.
     pub(super) fast_forward: Vec<bool>,
+    /// Each variant the menu was told to mark.
+    pub(super) variants: Vec<String>,
     save_to: Option<PathBuf>,
 }
 
@@ -182,8 +184,10 @@ impl Shell for Answers {
     }
     fn reset_video_history(&mut self) {}
     fn sync_menu(&mut self, change: MenuSync<'_>) {
-        if let MenuSync::Turbo(armed) = change {
-            self.fast_forward.push(armed);
+        match change {
+            MenuSync::Turbo(armed) => self.fast_forward.push(armed),
+            MenuSync::Variant(id) => self.variants.push(id.to_owned()),
+            _ => {}
         }
     }
     fn pick_file(&mut self, _: &str, _: FileFilter<'_>) -> Option<PathBuf> {
