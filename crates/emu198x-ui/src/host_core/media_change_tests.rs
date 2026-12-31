@@ -16,6 +16,9 @@ struct Notes {
     fail_changed: bool,
     tape_playing: bool,
     fast_forward: bool,
+    /// Whether a disk starting with a 5 needs the slower machine.
+    follows_disk: bool,
+    slow: bool,
 }
 
 impl UiSystem for Notes {
@@ -27,10 +30,13 @@ impl UiSystem for Notes {
         (1, 1)
     }
     fn frame_ticks(&self, _: &Saver) -> u64 {
-        20
+        if self.slow { 40 } else { 20 }
     }
     fn frame_duration(&self, _: &Saver) -> Duration {
-        Duration::from_millis(20)
+        Duration::from_millis(if self.slow { 40 } else { 20 })
+    }
+    fn current_variant(&self) -> Option<Cow<'static, str>> {
+        Some(Cow::Borrowed(if self.slow { "slow" } else { "fast" }))
     }
     fn button_map(&self) -> &'static ButtonInputMap {
         const EMPTY: ButtonInputMap = ButtonInputMap::new(&[]);
@@ -73,6 +79,7 @@ impl UiSystem for Notes {
         assert_eq!(slot, DRIVE);
         self.calls
             .push(("changed", runtime.disk.clone(), path.map(Path::to_owned)));
+        self.slow = self.follows_disk && runtime.disk.first() == Some(&5);
         if self.fail_changed {
             return Err("the save file is damaged".to_owned());
         }
@@ -256,4 +263,30 @@ fn a_tape_can_fast_forward_from_the_start() {
             .expect("toggle");
         assert_eq!(shell.fast_forward.last(), Some(&!fast_forward));
     }
+}
+
+#[test]
+fn the_window_keeps_up_with_a_machine_its_media_changed() {
+    let (slow, fast) = (File::new(&[5]), File::new(&[2]));
+    let mut shell = Answers::default();
+    let mut core = core(Notes {
+        follows_disk: true,
+        ..Notes::default()
+    });
+    let slices = u64::from(core.system.input_slices_per_frame());
+    let pace = |core: &HostCore<Notes>| {
+        (
+            core.slice_ticks * slices,
+            core.slice_duration * slices as u32,
+        )
+    };
+    open(&mut core, &mut shell, &slow.0);
+    assert_eq!(pace(&core), (40, Duration::from_millis(40)));
+    assert_eq!(shell.variants, ["slow"]);
+    // The same machine again leaves the menu alone.
+    open(&mut core, &mut shell, &slow.0);
+    assert_eq!(shell.variants, ["slow"]);
+    open(&mut core, &mut shell, &fast.0);
+    assert_eq!(pace(&core), (20, Duration::from_millis(20)));
+    assert_eq!(shell.variants, ["slow", "fast"]);
 }

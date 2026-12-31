@@ -302,7 +302,11 @@ pub trait UiSystem {
     /// next runs. `path` is the file now in the slot, or `None` for an empty
     /// slot or blank media. Load what is kept beside the file here, such as a
     /// battery save. An `Err` is shown to the user; the change stands.
-    /// Default: nothing.
+    ///
+    /// A system may also rebuild `runtime` as the variant the media needs, a
+    /// PAL console for a PAL cartridge for example. If
+    /// [`Self::current_variant`] then differs, the window takes up the new
+    /// machine's speed, picture and menu mark. Default: nothing.
     fn media_changed(
         &mut self,
         _runtime: &mut Self::Runtime,
