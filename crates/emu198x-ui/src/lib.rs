@@ -351,6 +351,12 @@ pub trait UiSystem {
         false
     }
 
+    /// Whether **Tape → Fast-Forward While Playing** starts ticked, for a
+    /// system with a flag such as `--turbo-tape`. Default: it does not.
+    fn starts_fast_forwarding_tape(&self) -> bool {
+        false
+    }
+
     /// The pointer device name (e.g. `"mouse-1"`) if this system has a mouse,
     /// else `None` (default). `Some` opts the window into mouse capture: the
     /// harness turns the cursor into `InputEvent::PointerMotion` counts and

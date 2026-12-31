@@ -247,6 +247,8 @@ pub(crate) struct HostCore<S: UiSystem> {
     /// Fast-Forward While Playing). Only races ahead while [`UiSystem::tape_playing`] is
     /// also true.
     turbo_armed: bool,
+    /// Armed from the start, and the menu does not show it yet.
+    turbo_unmarked: bool,
     /// Paused by the user (Cmd/Ctrl+P / Machine → Pause): the machine does not
     /// advance until resumed.
     paused: bool,
@@ -282,6 +284,7 @@ impl<S: UiSystem> HostCore<S> {
         let presentation = PresentationProfile::for_filter(video);
         let (command_tx, command_rx) = channel();
         let host_keyboard = system.supports_host_keyboard();
+        let turbo_armed = system.starts_fast_forwarding_tape();
         let mut core = Self {
             system,
             runner,
@@ -303,7 +306,8 @@ impl<S: UiSystem> HostCore<S> {
             gamepads: NativeGamepadInput::new(),
             presentation,
             halt_message: None,
-            turbo_armed: false,
+            turbo_armed,
+            turbo_unmarked: turbo_armed,
             paused: false,
             command_tx,
             command_rx,
@@ -403,6 +407,9 @@ impl<S: UiSystem> HostCore<S> {
     /// Returns the first fatal error from a command or the machine; the shell
     /// should then end the session.
     pub(crate) fn tick(&mut self, shell: &mut impl Shell) -> Result<Wake, UiError> {
+        if std::mem::take(&mut self.turbo_unmarked) {
+            shell.sync_menu(MenuSync::Turbo(true));
+        }
         // Drain queued commands (menu + shortcuts) at the frame boundary, so an
         // action never tears down state the current frame is using.
         while let Ok(command) = self.command_rx.try_recv() {
