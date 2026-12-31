@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.50.9](https://github.com/emu198x/platform/compare/emu198x-ui-v0.50.8...emu198x-ui-v0.50.9) - 2026-12-31
+
+### Added
+
+- *(ui)* let a machine start with its tape fast-forwarding
+
 ## [0.50.8](https://github.com/emu198x/platform/compare/emu198x-ui-v0.50.7...emu198x-ui-v0.50.8) - 2026-12-30
 
 ### Fixed
