@@ -14,6 +14,8 @@ struct Notes {
     calls: Vec<(&'static str, Vec<u8>, Option<PathBuf>)>,
     fail_changing: bool,
     fail_changed: bool,
+    tape_playing: bool,
+    fast_forward: bool,
 }
 
 impl UiSystem for Notes {
@@ -33,6 +35,12 @@ impl UiSystem for Notes {
     fn button_map(&self) -> &'static ButtonInputMap {
         const EMPTY: ButtonInputMap = ButtonInputMap::new(&[]);
         &EMPTY
+    }
+    fn tape_playing(&self, _: &Saver) -> bool {
+        self.tape_playing
+    }
+    fn starts_fast_forwarding_tape(&self) -> bool {
+        self.fast_forward
     }
     fn blank_media(&self, _: &str) -> Option<Vec<u8>> {
         Some(vec![0])
@@ -222,5 +230,30 @@ fn a_system_that_cannot_save_stops_a_state_loading() {
     for text in &shell.told {
         assert!(text.contains("the save folder is read-only"), "{text}");
         assert!(text.contains("has not been loaded"), "{text}");
+    }
+}
+
+#[test]
+fn a_tape_can_fast_forward_from_the_start() {
+    for (tape_playing, fast_forward, races) in [
+        (true, true, true),
+        (true, false, false),
+        (false, true, false),
+    ] {
+        let mut shell = Answers::default();
+        let mut core = core(Notes {
+            tape_playing,
+            fast_forward,
+            ..Notes::default()
+        });
+        for _ in 0..2 {
+            let wake = core.tick(&mut shell).expect("tick");
+            assert_eq!(matches!(wake, Wake::Now), races);
+        }
+        // The menu hears once, and can still turn it off.
+        assert_eq!(shell.fast_forward, vec![true; usize::from(fast_forward)]);
+        core.handle_command(&mut shell, AppCommand::ToggleTurbo)
+            .expect("toggle");
+        assert_eq!(shell.fast_forward.last(), Some(&!fast_forward));
     }
 }
