@@ -1133,7 +1133,9 @@ fn run_host<S: UiSystem + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::host_core::{catalogue_shortcut, media_filter, shortcut_key_code, slot_file_name};
+    use crate::host_core::{
+        catalogue_shortcut, media_filter, open_filter, shortcut_key_code, slot_file_name,
+    };
     use emu198x_shell::MediaKind;
     use winit::keyboard::ModifiersState;
 
@@ -1191,6 +1193,14 @@ mod tests {
             (MediaKind::Program, "t64"),
         ] {
             let extensions = media_filter(kind).1;
+            assert!(extensions.contains(&extension), "{extension}");
+        }
+    }
+
+    #[test]
+    fn the_open_dialog_takes_packed_files() {
+        let extensions = open_filter(MediaKind::Disk).1;
+        for extension in ["adf", "adz", "gz", "zip"] {
             assert!(extensions.contains(&extension), "{extension}");
         }
     }
