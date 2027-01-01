@@ -1485,7 +1485,7 @@ impl<S: UiSystem> HostCore<S> {
         slot: &str,
         kind: MediaKind,
     ) -> Result<(), UiError> {
-        let (label, extensions) = media_filter(kind);
+        let (label, extensions) = open_filter(kind);
         let Some(path) = shell.pick_file(&format!("Open {label}"), (label, &extensions)) else {
             return Ok(()); // user cancelled
         };
@@ -1863,6 +1863,16 @@ pub(crate) fn media_filter(kind: MediaKind) -> (&'static str, Vec<&'static str>)
     };
     let extensions = media_extensions(kind).chain(unzipped_only.iter().copied());
     (label, extensions.collect())
+}
+
+/// [`media_filter`] for the Open dialog, which also takes the files that an
+/// image may be packed in.
+pub(crate) fn open_filter(kind: MediaKind) -> (&'static str, Vec<&'static str>) {
+    let (label, mut extensions) = media_filter(kind);
+    if !extensions.is_empty() {
+        extensions.extend(["zip", "gz"]);
+    }
+    (label, extensions)
 }
 
 /// The slot file name for a profile id: the id with any character that isn't

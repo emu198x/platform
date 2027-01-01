@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use emu198x_shell::{AssetLoadError, MediaKind, read_media_asset};
+use emu198x_shell::{AssetLoadError, MediaKind, gunzipped_name, read_media_asset};
 
 use crate::host_core::media_filter;
 
@@ -69,12 +69,18 @@ fn kind_of(
             kinds.push(*kind);
         }
     }
-    let extension = path
+    let image_name = path
+        .file_name()
+        .and_then(|name| gunzipped_name(&name.to_string_lossy()));
+    let extension = image_name
+        .as_deref()
+        .map_or(path, Path::new)
         .extension()
         .and_then(|extension| extension.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    let is_state = state_extensions.contains(&extension.as_str());
+    // A machine opens its states by their own names, so not from a gzip file.
+    let is_state = image_name.is_none() && state_extensions.contains(&extension.as_str());
 
     if extension == "zip" {
         // The zip says what it is by what is in it.
@@ -199,6 +205,28 @@ mod tests {
                 placed(&[game], console, &[]),
                 [into("cartridge-1", MediaKind::Cartridge)],
                 "{game}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_gzip_file_goes_where_the_image_inside_it_belongs() {
+        for disk in ["Game.adz", "Game.ADF.GZ", "game.d64.gz"] {
+            assert_eq!(
+                placed(&[disk], C64, &[]),
+                [into("drive-8", MediaKind::Disk)],
+                "{disk}"
+            );
+        }
+        assert_eq!(
+            placed(&["game.tap.gz"], C64, &[]),
+            [into("tape-1", MediaKind::Tape)]
+        );
+        for file in ["notes.txt.gz", "game.z80.gz", "game.gz"] {
+            let targets = placed(&[file], C64, &["z80"]);
+            assert!(
+                matches!(&targets[0], Target::Refused(why) if why.contains(file)),
+                "{file}"
             );
         }
     }
