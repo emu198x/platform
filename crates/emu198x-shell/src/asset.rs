@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 use zip::ZipArchive;
 
+use crate::gzip::{gunzip, gunzipped_name};
 use crate::media::MediaKind;
 
 /// One asset loaded from disk, optionally from inside one archive member.
@@ -18,7 +19,9 @@ use crate::media::MediaKind;
 pub struct LoadedAsset {
     /// The raw image bytes ready for runtime loading.
     pub bytes: Vec<u8>,
-    /// The selected archive member path when the source was compressed.
+    /// The selected archive member path when the source was compressed. For a
+    /// gzip file, alone or in a zip, it is the name of the image inside:
+    /// `Game.adf` for `Game.adz`.
     pub archive_member: Option<String>,
 }
 
@@ -84,7 +87,8 @@ pub enum AssetLoadError {
     },
 }
 
-/// Reads one firmware asset from disk, expanding a zip archive when required.
+/// Reads one firmware asset from disk, expanding a zip archive or a gzip file
+/// when required.
 ///
 /// # Errors
 ///
@@ -100,7 +104,7 @@ pub fn read_firmware_asset(path: &Path) -> Result<LoadedAsset, AssetLoadError> {
 }
 
 /// Reads one host-side source or program asset from disk, expanding a zip
-/// archive when required.
+/// archive or a gzip file when required.
 ///
 /// # Errors
 ///
@@ -117,7 +121,12 @@ pub fn read_program_asset(path: &Path) -> Result<LoadedAsset, AssetLoadError> {
     read_asset(path, &TYPES, |_| false)
 }
 
-/// Reads one media asset from disk, expanding a zip archive when required.
+/// Reads one media asset from disk, expanding a zip archive or a gzip file when
+/// required.
+///
+/// A gzip file is one whose name ends in `.gz` or, for an Amiga disk, `.adz`.
+/// It may unpack to 32 MiB at most. An archive may hold gzip files too, and
+/// they are considered when it has no image that isn't packed.
 ///
 /// A cartridge archive that holds a single file loads whatever the file is
 /// called, because dumps are sometimes named after their chip (`mpr-5439.ic1`).
@@ -147,9 +156,16 @@ fn read_asset(
 ) -> Result<LoadedAsset, AssetLoadError> {
     let (path, member) = split_member_fragment(path);
     if !is_zip_path(&path) {
+        let bytes = fs::read(&path)?;
+        let image_name = path
+            .file_name()
+            .and_then(|name| gunzipped_name(&name.to_string_lossy()));
         return Ok(LoadedAsset {
-            bytes: fs::read(&path)?,
-            archive_member: None,
+            bytes: match image_name {
+                Some(_) => gunzip(&bytes)?,
+                None => bytes,
+            },
+            archive_member: image_name,
         });
     }
 
@@ -191,6 +207,7 @@ fn read_zip_asset(
     let mut file_count = 0usize;
     let mut matches = Vec::new();
     let mut others = Vec::new();
+    let mut gzipped = Vec::new();
     let mut unmatched = Vec::new();
 
     for index in 0..archive.len() {
@@ -214,6 +231,10 @@ fn read_zip_asset(
             .into_owned();
         if entry_name_matches(&name, types.common) {
             matches.push((index, name));
+        } else if let Some(image) = gunzipped_name(&name)
+            && (entry_name_matches(&image, types.common) || entry_name_matches(&image, types.other))
+        {
+            gzipped.push((index, name));
         } else if entry_name_matches(&name, types.other) {
             others.push((index, name));
         } else {
@@ -231,11 +252,14 @@ fn read_zip_asset(
     // merged MAME set's root parent ahead of its `clonename/…` subdir clones.
     matches.sort_by(|a, b| a.1.cmp(&b.1));
     others.sort_by(|a, b| a.1.cmp(&b.1));
-    let names_no_common_file = member.is_some_and(|fragment| {
-        matches!(select_by_fragment(&matches, fragment), FragmentMatch::None)
-    });
-    if matches.is_empty() || names_no_common_file {
-        matches.append(&mut others);
+    gzipped.sort_by(|a, b| a.1.cmp(&b.1));
+    for mut less_common in [others, gzipped] {
+        let names_none_so_far = member.is_some_and(|fragment| {
+            matches!(select_by_fragment(&matches, fragment), FragmentMatch::None)
+        });
+        if matches.is_empty() || names_none_so_far {
+            matches.append(&mut less_common);
+        }
     }
     if matches.is_empty() && unmatched.len() == 1 && accept_only_file(&unmatched[0].1) {
         matches = unmatched;
@@ -298,9 +322,13 @@ fn read_zip_asset(
     let mut bytes = Vec::new();
     entry.read_to_end(&mut bytes)?;
 
+    let image_name = gunzipped_name(&member_name);
+    if image_name.is_some() {
+        bytes = gunzip(&bytes)?;
+    }
     Ok(LoadedAsset {
         bytes,
-        archive_member: Some(member_name),
+        archive_member: Some(image_name.unwrap_or(member_name)),
     })
 }
 
@@ -357,6 +385,8 @@ fn entry_name_matches(name: &str, extensions: &[&str]) -> bool {
 /// Whether an archive's only file may be a cartridge image, although its
 /// extension is not a cartridge's.
 fn could_be_a_cartridge(name: &str) -> bool {
+    let image_name = gunzipped_name(name);
+    let name = image_name.as_deref().unwrap_or(name);
     const DOCUMENTS: &[&str] = &["diz", "htm", "html", "nfo", "pdf", "txt"];
     const LISTINGS_AND_CONTAINERS: &[&str] = &["bas", "p00", "t64"];
     ![
@@ -407,7 +437,8 @@ fn archive_types(kind: MediaKind) -> ArchiveTypes {
             common: &[
                 "adf", "atr", "d64", "d71", "d81", "dsk", "g64", "ipf", "nib", "trd", "vdk", "woz",
             ],
-            other: &["adl", "dsd", "fds", "img", "msa", "scl", "ssd", "st"],
+            // An `.adz` is an `.adf` packed with gzip.
+            other: &["adl", "adz", "dsd", "fds", "img", "msa", "scl", "ssd", "st"],
         },
         MediaKind::Cartridge => ArchiveTypes {
             expected: "cartridge image",
@@ -445,6 +476,7 @@ mod tests {
 
     use std::io::{Cursor, Write};
 
+    use crate::gzip::tests::gzip;
     use zip::CompressionMethod;
     use zip::write::SimpleFileOptions;
 
@@ -472,6 +504,90 @@ mod tests {
             "emu198x-shell-asset-{}-{suffix}",
             std::process::id()
         ))
+    }
+
+    #[test]
+    fn a_gzip_file_opens_as_the_image_inside_it() {
+        let path = temp_path("packed");
+        for (extension, kind, image_extension) in [
+            ("adz", MediaKind::Disk, "adf"),
+            ("ADF.GZ", MediaKind::Disk, "ADF"),
+            ("d64.gz", MediaKind::Disk, "d64"),
+            ("sms.gz", MediaKind::Cartridge, "sms"),
+        ] {
+            let (image, path) = (
+                path.with_extension(image_extension),
+                path.with_extension(extension),
+            );
+            let packed = gzip(b"an image");
+            fs::write(&path, &packed).expect("fixture should write");
+            let asset = read_media_asset(&path, kind).expect("a gzip file should open");
+            assert_eq!(asset.bytes, b"an image", "{extension}");
+            let name = image.file_name().and_then(OsStr::to_str).map(str::to_owned);
+            assert_eq!(asset.archive_member, name, "{extension}");
+            assert_eq!(fs::read(&path).expect("the file is still there"), packed);
+            let _ = fs::remove_file(path);
+        }
+    }
+
+    #[test]
+    fn a_gzip_file_is_known_by_its_name_and_not_by_its_bytes() {
+        let path = temp_path("named.adf");
+        let packed = gzip(b"an image");
+        fs::write(&path, &packed).expect("fixture should write");
+        let asset = read_media_asset(&path, MediaKind::Disk).expect("an ADF should open");
+        assert_eq!(asset.bytes, packed);
+        assert_eq!(asset.archive_member, None);
+
+        let path = path.with_extension("adz");
+        fs::write(&path, b"an image").expect("fixture should write");
+        let error = read_media_asset(&path, MediaKind::Disk).expect_err("this isn't gzip");
+        assert_eq!(error.to_string(), "not a gzip file");
+        let _ = fs::remove_file(path.with_extension("adf"));
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_gzip_file_opens_from_a_zip() {
+        let path = temp_path("packed.zip");
+        let (first, second) = (gzip(b"first"), gzip(b"second"));
+        let open = |entries: &[(&str, &[u8])], member: &str, kind| {
+            fs::write(&path, write_zip(entries)).expect("zip should write");
+            let path = format!("{}{member}", path.display());
+            read_media_asset(Path::new(&path), kind)
+                .map(|asset| (asset.bytes, asset.archive_member.unwrap_or_default()))
+                .map_err(|error| error.to_string())
+        };
+        let opened = |bytes: &[u8], name: &str| Ok((bytes.to_vec(), name.to_owned()));
+
+        for (name, image_name) in [("disks/a.adz", "disks/a.adf"), ("a.adf.gz", "a.adf")] {
+            assert_eq!(
+                open(
+                    &[("readme.txt", b"notes"), (name, &first)],
+                    "",
+                    MediaKind::Disk
+                ),
+                opened(b"first", image_name)
+            );
+        }
+        // A zip that opened before opens the same file now.
+        for name in ["b.adf", "b.adl"] {
+            let both: &[(&str, &[u8])] = &[("a.adz", &first), (name, b"plain")];
+            assert_eq!(open(both, "", MediaKind::Disk), opened(b"plain", name));
+        }
+        let both: &[(&str, &[u8])] = &[("a.adz", &first), ("b.adf", b"plain")];
+        assert_eq!(
+            open(both, "#a.adz", MediaKind::Disk),
+            opened(b"first", "a.adf")
+        );
+        let two: &[(&str, &[u8])] = &[("a.adz", &first), ("b.adz", &second)];
+        assert!(open(two, "", MediaKind::Disk).is_err_and(|why| why.contains("multiple")));
+        assert_eq!(open(two, "#1", MediaKind::Disk), opened(b"second", "b.adf"));
+        // A disk or a document isn't a cartridge for being packed.
+        for name in ["a.adz", "a.adf.gz", "readme.txt.gz"] {
+            assert!(open(&[(name, &first)], "", MediaKind::Cartridge).is_err());
+        }
+        let _ = fs::remove_file(path);
     }
 
     #[test]

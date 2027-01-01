@@ -16,6 +16,7 @@ pub mod display;
 pub mod driver;
 pub mod error;
 pub mod firmware;
+mod gzip;
 pub mod headless;
 pub mod host;
 // Gamepad input is gilrs-backed throughout, and no browser build consumes
@@ -47,6 +48,8 @@ pub mod watch;
 // disassembler as `$crate::isa_disasm` — keeping the dependency on this crate
 // rather than every 6502 runtime. See 198x/decisions/rung1-wiring.md.
 pub use isa_disasm;
+
+pub use gzip::{gunzip, gunzipped_name};
 
 pub use asset::{
     AssetLoadError, LoadedAsset, media_extensions, read_firmware_asset, read_media_asset,
