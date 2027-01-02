@@ -1200,7 +1200,7 @@ mod tests {
     #[test]
     fn the_open_dialog_takes_packed_files() {
         let extensions = open_filter(MediaKind::Disk).1;
-        for extension in ["adf", "adz", "gz", "zip"] {
+        for extension in ["adf", "adz", "dms", "gz", "zip"] {
             assert!(extensions.contains(&extension), "{extension}");
         }
     }
