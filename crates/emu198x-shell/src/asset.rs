@@ -437,8 +437,11 @@ fn archive_types(kind: MediaKind) -> ArchiveTypes {
             common: &[
                 "adf", "atr", "d64", "d71", "d81", "dsk", "g64", "ipf", "nib", "trd", "vdk", "woz",
             ],
-            // An `.adz` is an `.adf` packed with gzip.
-            other: &["adl", "adz", "dsd", "fds", "img", "msa", "scl", "ssd", "st"],
+            // An `.adz` is an `.adf` packed with gzip, and a `.dms` holds a
+            // packed Amiga disk too.
+            other: &[
+                "adl", "adz", "dms", "dsd", "fds", "img", "msa", "scl", "ssd", "st",
+            ],
         },
         MediaKind::Cartridge => ArchiveTypes {
             expected: "cartridge image",
@@ -587,6 +590,22 @@ mod tests {
         for name in ["a.adz", "a.adf.gz", "readme.txt.gz"] {
             assert!(open(&[(name, &first)], "", MediaKind::Cartridge).is_err());
         }
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_dms_archive_opens_from_a_zip_as_it_is() {
+        let path = temp_path("dms.zip");
+        let open = |entries: &[(&str, &[u8])]| {
+            fs::write(&path, write_zip(entries)).expect("zip should write");
+            read_media_asset(&path, MediaKind::Disk).expect("a disk should open")
+        };
+        let asset = open(&[("file_id.diz", b"notes"), ("Game.DMS", b"DMS!")]);
+        assert_eq!(asset.bytes, b"DMS!");
+        assert_eq!(asset.archive_member.as_deref(), Some("Game.DMS"));
+        // A zip that opened before opens the same file now.
+        let asset = open(&[("a.dms", b"DMS!"), ("b.adf", b"plain")]);
+        assert_eq!(asset.bytes, b"plain");
         let _ = fs::remove_file(path);
     }
 
