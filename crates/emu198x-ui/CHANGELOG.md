@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.50.11](https://github.com/emu198x/platform/compare/emu198x-ui-v0.50.10...emu198x-ui-v0.50.11) - 2027-01-02
+
+### Added
+
+- *(ui)* take gzip-packed media in the Open dialog and by drag and drop
+
 ## [0.50.10](https://github.com/emu198x/platform/compare/emu198x-ui-v0.50.9...emu198x-ui-v0.50.10) - 2026-12-31
 
 ### Fixed
