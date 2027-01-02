@@ -2005,7 +2005,7 @@ impl ScriptStep {
             // keyboard fall back to the system-specific error.
             Self::PressKey { key, hold_frames } => {
                 // Resolve timing and any compound-key expansion under one borrow.
-                let (timing, chord) = {
+                let (timing, chord, is_return) = {
                     let Some(kt) = session.machine().keyboard_target() else {
                         return Err(ScriptError::SystemSpecificStep { step: "press_key" });
                     };
@@ -2018,7 +2018,11 @@ impl ScriptStep {
                             reason: format!("unknown key `{key}` — valid: {}", kt.key_names_hint()),
                         });
                     }
-                    (kt.key_timing(), chord)
+                    let is_return = matches!(
+                        kt.keys_for_char('\n').as_deref(),
+                        Some([name]) if name.eq_ignore_ascii_case(key)
+                    );
+                    (kt.key_timing(), chord, is_return)
                 };
                 let hold = hold_frames
                     .unwrap_or(timing.default_hold_frames)
@@ -2038,6 +2042,11 @@ impl ScriptStep {
                         name: k.clone().into(),
                         pressed: false,
                     });
+                }
+                // Text typed after this has to wait for the line to be stored,
+                // whichever step pressed Return.
+                if is_return {
+                    session.note_typed('\n');
                 }
                 if timing.press_settle_frames > 0 {
                     session.run_frames(timing.press_settle_frames)?;
@@ -2132,7 +2141,8 @@ impl ScriptStep {
                 let final_settle = settle_frames.unwrap_or(timing.default_type_settle_frames);
                 let mut prev: Option<String> = None;
                 let mut typed = 0u32;
-                for chord in &chords {
+                for (ch, chord) in text.chars().zip(&chords) {
+                    session.wait_until_ready_to_type()?;
                     let base = chord.last().cloned();
                     // Extra settle before a repeated key so the ROM scan sees
                     // the release between two identical presses.
@@ -2152,6 +2162,7 @@ impl ScriptStep {
                             pressed: false,
                         });
                     }
+                    session.note_typed(ch);
                     session.run_frames(timing.inter_key_settle_frames)?;
                     prev = base;
                     typed += 1;

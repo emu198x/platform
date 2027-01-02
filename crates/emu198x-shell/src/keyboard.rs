@@ -10,7 +10,8 @@
 //! - **which key names are valid** (the layout), for `press_key`;
 //! - **how a character maps to keystrokes** (shift handling, symbols), for
 //!   `type_string`;
-//! - **the frame timing** tuned to that ROM's keyboard-scan cadence.
+//! - **the frame timing** tuned to that ROM's keyboard-scan cadence, and how
+//!   long the ROM is too busy to look for a key.
 //!
 //! A machine surfaces those three through [`KeyboardTarget`], exposed by
 //! [`MachineCore::keyboard_target`](crate::MachineCore::keyboard_target), so
@@ -69,6 +70,27 @@ pub trait KeyboardTarget {
     /// Frame timing tuned to this machine's keyboard scan.
     fn key_timing(&self) -> KeyTiming;
 
+    /// Extra frames this machine needs after `ch` before it can take another
+    /// key, on top of [`KeyTiming::inter_key_settle_frames`].
+    ///
+    /// Many ROMs read the keyboard only while they wait for a key, so one
+    /// pressed while BASIC stores a line is lost (emu198x#3211). Others
+    /// redraw the line being edited after every key, which takes longer as it
+    /// grows. `line_length` is how many characters have been typed since the
+    /// last Return, not counting `ch` itself if that is the Return, so both
+    /// can answer.
+    ///
+    /// `type_string` waits this long before its *next* key, in the same step
+    /// or a later one. Nothing waits after the last key, so a script that
+    /// types one command and then counts frames is unaffected.
+    ///
+    /// Measure it on the real ROM, with a long line and a large program. The
+    /// default is `0`: a machine whose interrupt handler queues keys needs
+    /// nothing here.
+    fn catch_up_frames(&self, _ch: char, _line_length: u32) -> u32 {
+        0
+    }
+
     /// Expand a friendly compound-key name into the simultaneous chord that
     /// produces it — e.g. the Spectrum `"Edit"` → `["CapsShift", "1"]`. This
     /// lets `press_key("Edit")` stand in for the equivalent `press_keys` chord
@@ -115,6 +137,12 @@ pub struct StandardKeyboard {
     knows_name: fn(&str) -> bool,
     legends: &'static [(char, &'static str)],
     shift_name: &'static str,
+    catch_up: fn(char, u32) -> u32,
+}
+
+/// The default [`KeyboardTarget::catch_up_frames`]: none.
+const fn no_catch_up(_ch: char, _line_length: u32) -> u32 {
+    0
 }
 
 impl StandardKeyboard {
@@ -135,6 +163,7 @@ impl StandardKeyboard {
             knows_name,
             legends: &[],
             shift_name: "shift",
+            catch_up: no_catch_up,
         }
     }
 
@@ -162,7 +191,16 @@ impl StandardKeyboard {
             knows_name,
             legends,
             shift_name,
+            catch_up: no_catch_up,
         }
+    }
+
+    /// Say how long the machine needs after each character before the next
+    /// one: see [`KeyboardTarget::catch_up_frames`].
+    #[must_use]
+    pub const fn with_catch_up(mut self, catch_up: fn(char, u32) -> u32) -> Self {
+        self.catch_up = catch_up;
+        self
     }
 }
 
@@ -199,6 +237,10 @@ impl KeyboardTarget for StandardKeyboard {
 
     fn key_timing(&self) -> KeyTiming {
         self.timing
+    }
+
+    fn catch_up_frames(&self, ch: char, line_length: u32) -> u32 {
+        (self.catch_up)(ch, line_length)
     }
 }
 
@@ -289,6 +331,18 @@ mod tests {
             LEGENDS,
         );
         assert_eq!(kb.keys_for_char('"'), None);
+    }
+
+    #[test]
+    fn only_a_keyboard_that_says_so_needs_time_to_catch_up() {
+        let plain = narrow_keyboard();
+        assert_eq!(plain.catch_up_frames('\n', 200), 0);
+        let slow = narrow_keyboard().with_catch_up(|ch, line_length| match ch {
+            '\n' => 10 + line_length / 2,
+            _ => 0,
+        });
+        assert_eq!(slow.catch_up_frames('\n', 200), 110);
+        assert_eq!(slow.catch_up_frames('a', 200), 0);
     }
 
     /// `press_key` took any non-empty name and let the machine drop it,

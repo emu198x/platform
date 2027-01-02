@@ -237,6 +237,18 @@ pub struct HeadlessSession<M, Q = NoAdditionalQueries> {
     audio_offset_at_recording_start: usize,
     audio_recording: Option<AudioRecording>,
     debug_symbols: Option<DebugSymbols>,
+    typing: TypingState,
+}
+
+/// What `type_string` has to remember between steps, so that a program typed
+/// one line at a time arrives as complete as one typed in a single step.
+#[derive(Clone, Copy, Debug, Default)]
+struct TypingState {
+    /// Characters typed since the last Return.
+    line_length: u32,
+    /// The frame by which the machine can take another key, counted as
+    /// [`HeadlessSession::native_frames_completed`] counts them.
+    ready_at: u64,
 }
 
 /// Extensions a loader hands to a **foreign** snapshot parser, and which
@@ -285,6 +297,7 @@ impl<M, Q> HeadlessSession<M, Q> {
             recorded_area: PictureArea::whole(0, 0),
             audio_offset_at_recording_start: 0,
             debug_symbols: None,
+            typing: TypingState::default(),
         }
     }
 
@@ -725,6 +738,49 @@ impl<M: MachineCore, Q: SessionQueryProvider<M>> HeadlessSession<M, Q> {
         self.native_frames_completed = 0;
         self.audio_capture = AudioCapture::default();
         self.last_run_result = None;
+        self.typing = TypingState::default();
+        Ok(())
+    }
+
+    /// Records that `ch` has just been typed, so the next key can wait for
+    /// the machine to finish with it. Call it as the key goes up.
+    pub(crate) fn note_typed(&mut self, ch: char) {
+        let is_return = matches!(ch, '\n' | '\r');
+        if !is_return {
+            self.typing.line_length = self.typing.line_length.saturating_add(1);
+        }
+        let Some((timing, catch_up)) = self.machine.keyboard_target().map(|keyboard| {
+            (
+                keyboard.key_timing(),
+                keyboard.catch_up_frames(ch, self.typing.line_length),
+            )
+        }) else {
+            return;
+        };
+        if is_return {
+            self.typing.line_length = 0;
+        }
+        self.typing.ready_at = if catch_up == 0 {
+            0
+        } else {
+            self.native_frames_completed
+                .saturating_add(u64::from(timing.inter_key_settle_frames))
+                .saturating_add(u64::from(catch_up))
+        };
+    }
+
+    /// Runs until the machine can take the next typed key: no time at all
+    /// unless the last one left it busy.
+    ///
+    /// # Errors
+    ///
+    /// Wraps a [`SessionError`] when a frame-run fails.
+    pub(crate) fn wait_until_ready_to_type(&mut self) -> Result<(), SessionError> {
+        let ready_at = std::mem::take(&mut self.typing.ready_at);
+        let wait = ready_at.saturating_sub(self.native_frames_completed);
+        if let Ok(frames @ 1..) = u32::try_from(wait) {
+            self.run_frames(frames)?;
+        }
         Ok(())
     }
 
@@ -742,6 +798,7 @@ impl<M: MachineCore, Q: SessionQueryProvider<M>> HeadlessSession<M, Q> {
             });
         }
         self.machine.restore(bytes)?;
+        self.typing = TypingState::default();
         Ok(())
     }
 
