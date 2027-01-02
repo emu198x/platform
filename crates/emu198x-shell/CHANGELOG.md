@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.45.13](https://github.com/emu198x/platform/compare/emu198x-shell-v0.45.12...emu198x-shell-v0.45.13) - 2027-01-02
+
+### Fixed
+
+- *(shell)* let typed text wait for a machine that is still busy
+
 ## [0.45.12](https://github.com/emu198x/platform/compare/emu198x-shell-v0.45.11...emu198x-shell-v0.45.12) - 2027-01-02
 
 ### Added
